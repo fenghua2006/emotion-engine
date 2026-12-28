@@ -1,0 +1,8 @@
+# 本地表情包素材：版权归原作者 / 米哈游，不提交
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.bmp
+manifest.json

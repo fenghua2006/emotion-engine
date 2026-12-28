@@ -56,6 +56,12 @@ class SceneLLMTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.env_patch = mock.patch.dict(os.environ, {
+            "DEEPSEEK_API_KEY": "",
+            "DEEPSEEK_BASE_URL": "",
+            "DEEPSEEK_MODEL": "",
+        }, clear=False)
+        self.env_patch.start()
         with server._scene_lock:
             server._close_scene()
             server._scene_state.update({
@@ -82,6 +88,7 @@ class SceneLLMTest(unittest.TestCase):
                 "last_payload": None,
                 "llm": server._scene_llm_defaults(),
             })
+        self.env_patch.stop()
         self.tmp.cleanup()
 
     def test_default_scene_never_calls_llm(self):
@@ -151,6 +158,68 @@ class SceneLLMTest(unittest.TestCase):
             if call.kwargs["contagion_bias"]
         ]
         self.assertEqual(len(bias_calls), 2)
+
+    def test_private_event_reuses_scene_llm_when_no_key(self):
+        with server._scene_lock:
+            server._scene_llm_apply({
+                "enabled": True,
+                "api_key": "sk-private-shared",
+                "base_url": "https://api.deepseek.com/v1",
+                "model": "deepseek-chat",
+            })
+
+        settings = server._event_llm_settings({"text": "你好"})
+
+        self.assertIsNotNone(settings)
+        self.assertEqual(settings["api_key"], "sk-private-shared")
+        self.assertEqual(
+            settings["base_url"], "https://api.deepseek.com/v1",
+        )
+        self.assertEqual(settings["model"], "deepseek-chat")
+        self.assertIsNone(settings["fallback_key"])
+        self.assertFalse(
+            "sk-private-shared" in json.dumps(
+                server._scene_public_llm(server._scene_state["llm"]),
+            )
+        )
+
+    def test_private_event_key_overrides_scene_llm(self):
+        with server._scene_lock:
+            server._scene_llm_apply({
+                "enabled": True,
+                "api_key": "sk-scene",
+            })
+
+        settings = server._event_llm_settings({
+            "api_key": "sk-request",
+            "base_url": "https://example.test/v1",
+            "model": "example-model",
+        })
+
+        self.assertEqual(settings["api_key"], "sk-request")
+        self.assertEqual(settings["base_url"], "https://example.test/v1")
+        self.assertEqual(settings["model"], "example-model")
+        self.assertEqual(settings["fallback_key"], "sk-request")
+
+    def test_private_event_without_any_key_uses_local_template(self):
+        self.assertIsNone(server._event_llm_settings({"text": "你好"}))
+        with server._scene_lock:
+            server._scene_llm_apply({"enabled": True})
+        self.assertIsNone(server._event_llm_settings({"text": "你好"}))
+
+    def test_private_event_can_use_engine_env_key(self):
+        with mock.patch.dict(os.environ, {
+            "DEEPSEEK_API_KEY": "sk-env",
+            "DEEPSEEK_BASE_URL": "https://env.test/v1",
+            "DEEPSEEK_MODEL": "env-model",
+        }, clear=False):
+            settings = server._event_llm_settings({"text": "你好"})
+
+        self.assertIsNotNone(settings)
+        self.assertEqual(settings["api_key"], "sk-env")
+        self.assertEqual(settings["base_url"], "https://env.test/v1")
+        self.assertEqual(settings["model"], "env-model")
+        self.assertIsNone(settings["fallback_key"])
 
     def test_secret_keys_are_redacted_from_state_and_log(self):
         with mock.patch.object(

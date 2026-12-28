@@ -16,7 +16,7 @@ from engine import (
     respond,
     respond_llm,
 )
-from jev import make_appraisal
+from jev import analyze, make_appraisal
 from noul import BoundarySignal, detect, is_violation
 
 NOW = 1_700_000_000.0
@@ -65,7 +65,10 @@ class NoulTest(unittest.TestCase):
         self.assertGreaterEqual(signal.confidence, 0.75)
 
     def test_negated_insult_is_ignored(self):
-        self.assertFalse(detect("我不讨厌你").violated)
+        for text in ("我不讨厌你", "你不是废物", "你不是个白痴", "You're NOT an idiot"):
+            with self.subTest(text=text):
+                self.assertFalse(detect(text).violated)
+        self.assertTrue(detect("他不是废物，你才是废物").violated)
 
     def test_threshold_is_configurable(self):
         self.assertFalse(detect("老婆", trust=0.8, threshold=0.9).violated)
@@ -84,6 +87,15 @@ class NoulTest(unittest.TestCase):
 
 
 class RespondIntegrationTest(unittest.TestCase):
+    def test_unmatched_text_does_not_build_up_fast_emotions(self):
+        engine = make_engine()
+        control = make_engine()
+        for minute in range(1, 31):
+            now = NOW + 60 * minute
+            actual = engine.tick(analyze("稍等一下").appraisal, now=now)
+            idle = control.tick(now=now)
+        self.assertEqual(actual["state"], idle["state"])
+
     def test_respond_attaches_trace_only_when_requested(self):
         engine = make_engine()
         plain = respond(engine, "hello", appraisal=Appraisal(goal_relevance=0.5))

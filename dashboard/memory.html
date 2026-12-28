@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🧠 关系域记忆 · Emotion Engine</title>
+<style>
+* { box-sizing:border-box; margin:0; padding:0; }
+body {
+  background:#0d0d14; color:#c8c8d0; min-height:100vh;
+  font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:13px;
+}
+header {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  padding:14px 24px; border-bottom:1px solid #242433;
+  background:#111119; position:sticky; top:0; z-index:10;
+}
+h1 { font-size:16px; color:#e8e8f0; font-weight:600; }
+.scope { font-size:11px; color:#666; }
+.scope b { color:#a99ae0; font-weight:500; }
+a.back {
+  margin-left:auto; background:#1f3a5f; border:1px solid #2f5f8f;
+  color:#9fd0ff; border-radius:6px; padding:4px 12px; font-size:11px;
+  text-decoration:none;
+}
+main { padding:20px 24px 60px; max-width:1100px; }
+.stats { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:18px; }
+.stat {
+  background:#15151f; border:1px solid #26263a; border-radius:8px;
+  padding:10px 16px; min-width:104px;
+}
+.stat .n { font-size:20px; color:#e0d6ff; font-weight:600; }
+.stat .l { font-size:10px; color:#666; margin-top:2px; }
+section { margin-top:22px; }
+h2 {
+  font-size:12px; color:#8a8aa0; font-weight:600; letter-spacing:.06em;
+  text-transform:uppercase; margin-bottom:8px;
+}
+.summary {
+  background:#14141e; border:1px solid #2a2a3d; border-left:3px solid #7c6bc4;
+  border-radius:6px; padding:12px 14px; line-height:1.65;
+  color:#cfcfe0; white-space:pre-wrap;
+}
+.empty { color:#555; font-size:12px; padding:10px 2px; }
+table { width:100%; border-collapse:collapse; }
+th, td {
+  text-align:left; padding:8px 10px; border-bottom:1px solid #20202e;
+  vertical-align:top;
+}
+th { font-size:10px; color:#666; font-weight:500; text-transform:uppercase; }
+tr:hover td { background:#12121b; }
+.v { color:#d8d8e4; line-height:1.5; word-break:break-word; }
+.tag {
+  display:inline-block; font-size:10px; padding:1px 7px; border-radius:10px;
+  border:1px solid #333; color:#999; white-space:nowrap;
+}
+.tag.ok { color:#8fe0af; border-color:#2f6247; background:#14261d; }
+.tag.bad { color:#ff9b9b; border-color:#6a3232; background:#2a1616; }
+.tag.muted { color:#777; }
+.del {
+  background:none; border:1px solid #543030; color:#c88080;
+  border-radius:5px; padding:2px 9px; font-size:10px; cursor:pointer;
+}
+.del:hover { background:#2a1414; color:#ff9b9b; }
+.status { font-size:11px; color:#555; min-height:16px; margin-top:10px; }
+.mono { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:#8a8a9a; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🧠 关系域记忆</h1>
+  <span class="scope">角色 <b id="char-id">—</b> × 用户 <b id="user-id">—</b></span>
+  <a class="back" href="/">← 返回对话</a>
+</header>
+
+<main>
+  <div class="stats" id="stats"></div>
+
+  <section>
+    <h2>关系摘要</h2>
+    <div class="summary" id="summary">读取中…</div>
+  </section>
+
+  <section>
+    <h2>用户事实 · Facts</h2>
+    <table>
+      <thead><tr>
+        <th style="width:54px;">ID</th><th style="width:96px;">类别</th>
+        <th>内容</th><th style="width:78px;">可用性</th>
+        <th style="width:74px;">状态</th><th style="width:54px;"></th>
+      </tr></thead>
+      <tbody id="facts"></tbody>
+    </table>
+    <div class="empty" id="facts-empty" style="display:none;">没有事实记录</div>
+  </section>
+
+  <section>
+    <h2>记忆卡 · Cards</h2>
+    <table>
+      <thead><tr>
+        <th style="width:54px;">ID</th><th style="width:76px;">类型</th>
+        <th>摘要</th><th style="width:70px;">显著度</th>
+        <th style="width:74px;">状态</th><th style="width:54px;"></th>
+      </tr></thead>
+      <tbody id="cards"></tbody>
+    </table>
+    <div class="empty" id="cards-empty" style="display:none;">还没有形成记忆卡</div>
+  </section>
+
+  <section>
+    <h2>未闭合循环 · Open Loops</h2>
+    <table>
+      <thead><tr>
+        <th style="width:54px;">ID</th><th>内容</th>
+        <th style="width:70px;">重要度</th><th style="width:74px;">状态</th>
+        <th style="width:54px;"></th>
+      </tr></thead>
+      <tbody id="loops"></tbody>
+    </table>
+    <div class="empty" id="loops-empty" style="display:none;">没有未闭合循环</div>
+  </section>
+
+  <div class="status" id="status"></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[ch]));
+}
+
+function setStatus(text, bad) {
+  const el = $("status");
+  el.textContent = text || "";
+  el.style.color = bad ? "#ff9b9b" : "#666";
+}
+
+function badge(text, cls) {
+  return `<span class="tag ${cls || ""}">${esc(text)}</span>`;
+}
+
+function deleteButton(kind, id, label) {
+  if (!id) return "";
+  return `<button class="del" data-kind="${esc(kind)}" data-id="${esc(id)}"
+    data-label="${esc(label)}">删除</button>`;
+}
+
+async function forget(kind, id, label) {
+  if (!confirm(`确定软删除这条记忆吗？\n\n${label}\n\n删除后不会再进入回忆和关系摘要。`)) {
+    return;
+  }
+  setStatus("删除中…");
+  try {
+    const res = await fetch("/api/memory/forget", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, id }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || res.statusText);
+    setStatus(data.removed ? "已删除，并刷新关系摘要" : "记录不存在或已删除");
+    render(data);
+  } catch (err) {
+    setStatus("删除失败：" + err.message, true);
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const btn = event.target.closest(".del");
+  if (!btn) return;
+  forget(btn.dataset.kind, btn.dataset.id, btn.dataset.label || "");
+});
+
+function renderStats(data) {
+  const stats = data.stats || {};
+  const items = [
+    ["facts", "事实"], ["cards", "记忆卡"], ["open_loops", "未闭合"],
+    ["relationships", "关系域"],
+  ];
+  $("stats").innerHTML = items.map(([key, label]) => `
+    <div class="stat"><div class="n">${Number(stats[key] || 0)}</div>
+    <div class="l">${esc(label)}</div></div>
+  `).join("");
+}
+
+function render(data) {
+  $("char-id").textContent = data.character_id || "—";
+  $("user-id").textContent = data.user_id || "—";
+  $("summary").textContent = data.summary || "（空）";
+  renderStats(data);
+
+  const facts = data.facts || [];
+  $("facts").innerHTML = facts.map((fact) => {
+    const active = fact.status === "active";
+    const usable = fact.usable === true && active;
+    const label = `${fact.category || ""} ${fact.value || ""}`.trim();
+    return `<tr>
+      <td class="mono">${esc(fact.id)}</td>
+      <td>${badge(fact.category || "general", "muted")}
+        <div class="mono" style="margin-top:3px;">${esc(fact.key || "")}</div></td>
+      <td class="v">${esc(fact.value || "")}
+        ${fact.source ? `<div class="mono">来源 ${esc(fact.source)}</div>` : ""}</td>
+      <td>${usable ? badge("可用", "ok") : badge("不使用", "bad")}</td>
+      <td>${badge(fact.status || "", active ? "muted" : "bad")}</td>
+      <td>${active ? deleteButton("fact", fact.id, label) : ""}</td>
+    </tr>`;
+  }).join("");
+  $("facts-empty").style.display = facts.length ? "none" : "block";
+
+  const cards = data.cards || [];
+  $("cards").innerHTML = cards.map((card) => `<tr>
+    <td class="mono">${esc(card.id)}</td>
+    <td>${badge(card.kind || "episode", "muted")}
+      <div class="mono" style="margin-top:3px;">${esc(card.scope || "")}</div></td>
+    <td class="v">${esc(card.summary || "")}
+      ${card.source ? `<div class="mono">来源 ${esc(card.source)} · 置信 ${esc(card.confidence)}</div>` : ""}</td>
+    <td class="mono">${esc(card.salience)}</td>
+    <td>${badge(card.status || "", card.status === "active" ? "muted" : "bad")}</td>
+    <td>${card.status === "active" ? deleteButton("card", card.id, card.summary || "") : ""}</td>
+  </tr>`).join("");
+  $("cards-empty").style.display = cards.length ? "none" : "block";
+
+  const loops = data.open_loops || [];
+  $("loops").innerHTML = loops.map((loop) => `<tr>
+    <td class="mono">${esc(loop.id)}</td>
+    <td class="v">${esc(loop.summary || "")}</td>
+    <td class="mono">${esc(loop.importance)}</td>
+    <td>${badge(loop.status || "", loop.status === "open" ? "muted" : "bad")}</td>
+    <td>${loop.status === "open" ? deleteButton("loop", loop.id, loop.summary || "") : ""}</td>
+  </tr>`).join("");
+  $("loops-empty").style.display = loops.length ? "none" : "block";
+}
+
+async function load() {
+  setStatus("读取中…");
+  try {
+    const res = await fetch("/api/memory");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    render(data);
+    setStatus("只读审计页 · 删除为软删除，不物理清除数据库");
+  } catch (err) {
+    setStatus("读取失败：" + err.message, true);
+  }
+}
+
+load();
+</script>
+</body>
+</html>

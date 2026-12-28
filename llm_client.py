@@ -15,6 +15,9 @@ from typing import List, Optional, Tuple
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
+# deepseek-flash 是当前支持 image_url 输入的视觉模型；
+# deepseek-chat / deepseek-v4-pro 仍然是纯文本。
+DEFAULT_VISION_MODEL = "deepseek-flash"
 
 
 def _backends(api_key: Optional[str], base_url: str, model: str,
@@ -73,6 +76,70 @@ def call_llm(prompt: str, *,
                 text = body["choices"][0]["message"]["content"].strip()
                 if text:
                     return text, tag
+        except Exception:
+            continue
+    return None, None
+
+
+def call_vision(image_data_url: str, *,
+                prompt: str,
+                api_key: Optional[str] = None,
+                base_url: str = DEFAULT_BASE_URL,
+                model: str = DEFAULT_VISION_MODEL,
+                timeout: float = 45.0,
+                max_tokens: int = 800,
+                temperature: float = 0.2,
+                attempts: int = 2) -> Tuple[Optional[str], Optional[str]]:
+    """把一张 base64 data URL 交给视觉模型，返回 (描述, backend 标签)。
+
+    视觉调用只走主 API；失败时返回 ``(None, None)``，bridge 会退回
+    ``[图片]``。Key 和图片都不会写进日志。视觉模型偶尔会返回空
+    content（推理 token 占满），所以默认重试一次。
+    """
+    key = (api_key or os.environ.get("DEEPSEEK_API_KEY", "")).strip()
+    if not key or not image_data_url:
+        return None, None
+
+    payload = {
+        "model": model or DEFAULT_VISION_MODEL,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": image_data_url},
+                },
+            ],
+        }],
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    for _attempt in range(max(1, attempts)):
+        try:
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base_url.rstrip('/')}/chat/completions",
+                data=data,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            content = body["choices"][0]["message"].get("content")
+            if isinstance(content, list):
+                text = "".join(
+                    str(part.get("text") or "")
+                    for part in content
+                    if isinstance(part, dict)
+                )
+            else:
+                text = str(content or "")
+            text = text.strip()
+            if text:
+                return text, "DeepSeek-Vision"
         except Exception:
             continue
     return None, None

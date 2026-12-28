@@ -49,7 +49,7 @@ steps = line.run(EVENTS, elapsed_minutes=10.0)
 | 字段 | 含义 |
 |---|---|
 | `values` | 六通道原始值 |
-| `dominant` | 六通道内最高且 > 0.3；与 `engine._dominant_channel` 同规则 |
+| `dominant` | 六通道内最高且 > 0.3，保留历史参考线的判定方式 |
 | `shock_channels` | 本 tick 触发冲击的通道 |
 | `blends` | 交互矩阵产生的混合标签 |
 | `raw_appraisal` | `appraise()` 输出（仅六通道） |
@@ -157,11 +157,11 @@ sadness 0.000000   disgust 0.000000   surprise 0.000000
 注意：生产引擎里 trust 长期高于基线时，`trust→fear` 仍会压低 fear，
 这是慢通道对快通道的调制，属于 L2 范围，不是空闲交互地板。
 
-### 5.4 剩余已知问题：dominant 的基线偏差
+### 5.4 主导情绪与人格基线
 
-`dominant` 沿用 `engine._dominant_channel`：六通道原始值最高且 > 0.3。
-joy 基线 0.35，因此基线状态和许多事件后都会显示 `joy`，即使负面通道正在上升。
-L1 先保持与引擎一致，不在这里另造一套 dominant 规则。
+L1/L2 的历史参考线仍按原始值排名。默认 joy 基线 0.35 会超过旧门槛 0.30。
+本地台词、提示词和仪表盘现在额外检查是否高出人格基线 0.05。
+参见[参数校准与训练建议](CALIBRATION.md)，对照时使用完整引擎回放。
 
 ## 6. 测试与验收
 

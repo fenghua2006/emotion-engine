@@ -11,5 +11,15 @@ htmlcov/
 *_save.json
 *_log.json
 
+# Local API / LLM config (never commit)
+llm_config.json
+.emotion-engine/
+
 # Obsidian workspace config (local only)
 .obsidian/
+
+# Local game interface builds and Godot demo cache
+/dist/EmotionGame-v1-win64/
+/dist/EmotionGame-v1-win64.zip
+/dist/emotion_game-v1.zip
+/examples/godot_http/.godot/

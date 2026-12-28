@@ -158,7 +158,7 @@ python -m unittest test_core_line.py test_tolerance.py \
   test_l7_contagion.py test_l7_integration.py \
   test_l7_1_bidirectional.py test_l7_2_relationship_model.py \
   test_l7_3_network.py test_l7_4_directional.py -v
-# 上述回归 383 tests, OK；L8.5 与可选场景 LLM 后全量 523 tests（含 32 个 L3、25 个 L3.5、38 个 L5、12 个 L5.1、27 个 L4、17 个 P0、53 个 L6、111 个 L7、38 个 L8、30 个 L8.5 测试）
+# 上述回归 383 tests, OK；L8.5、可选场景 LLM、本地配置存储、bridge 表情包 / 拆条与识图后全量 601 tests（含 32 个 L3、25 个 L3.5、38 个 L5、12 个 L5.1、27 个 L4、17 个 P0、53 个 L6、111 个 L7、42 个 L8、30 个 L8.5、7 个私聊调度、8 个存储、22 个 bridge、13 个记忆卫生、4 个记忆审计接口、14 个情景卡测试）
 ```
 
 L6 的 `jev.py` / `noul.py` 只在显式开启时生成输入；L7 的 `contagion.py`

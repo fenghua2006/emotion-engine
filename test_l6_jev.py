@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from core import APPRAISAL_LIMITS
+from core import APPRAISAL_LIMITS, Appraisal
 from jev import JEV, NEUTRAL_CONFIDENCE, analyze, make_appraisal
 
 
@@ -53,13 +53,41 @@ class RuleScoringTest(unittest.TestCase):
         self.assertNotIn("insult", " ".join(result.evidence))
 
     def test_negated_positive_becomes_negative(self):
-        result = analyze("我不喜欢你")
-        self.assertLess(result.appraisal.goal_conduciveness, 0.0)
+        for text in ("我不喜欢你", "我不太喜欢你", "I DON'T LIKE YOU"):
+            with self.subTest(text=text):
+                result = analyze(text)
+                self.assertLess(result.appraisal.goal_conduciveness, 0.0)
+                self.assertLess(result.appraisal.social_evaluation, 0.0)
+
+    def test_negation_applies_to_the_local_cue_only(self):
+        for text in ("我不会离开你", "我不会再离开你", "I WILL NEVER LEAVE"):
+            with self.subTest(text=text):
+                result = analyze(text)
+                self.assertGreater(result.appraisal.goal_conduciveness, 0.0)
+                self.assertGreaterEqual(result.appraisal.social_evaluation, 0.0)
+        self.assertIn("negative:离开", analyze("我不会离开，但他离开了").evidence)
+        self.assertIn("praise:喜欢你", analyze("我不太喜欢雨天，但喜欢你").evidence)
+
+    def test_english_cue_uses_word_boundaries_and_local_negation(self):
+        self.assertEqual(analyze("gloves").appraisal, Appraisal())
+        self.assertIn("positive:love", analyze("I don't love rain, I love snow").evidence)
+
+    def test_english_rules_ignore_case_but_llm_gets_original_text(self):
+        analyzer = JEV()
+        lower = analyzer.analyze("i love you")
+        self.assertGreater(lower.appraisal.goal_conduciveness, 0.0)
+        self.assertEqual(analyzer.analyze("I LOVE YOU"), lower)
+        with patch("jev.call_llm", return_value=(None, None)) as mocked:
+            analyzer.analyze("I LOVE YOU", use_llm=True, force_llm=True)
+        self.assertIn("I LOVE YOU", mocked.call_args.args[0])
 
     def test_neutral_text_falls_back_with_low_confidence(self):
-        result = analyze("今天我们就随便聊聊")
-        self.assertEqual(result.source, "fallback")
-        self.assertEqual(result.confidence, NEUTRAL_CONFIDENCE)
+        for text in ("今天我们就随便聊聊", "你不是废物", "你不可爱", "You're NOT an idiot"):
+            with self.subTest(text=text):
+                result = analyze(text)
+                self.assertEqual(result.source, "fallback")
+                self.assertEqual(result.confidence, NEUTRAL_CONFIDENCE)
+                self.assertEqual(result.appraisal, Appraisal())
 
     def test_all_dimensions_stay_in_bounds(self):
         samples = [
@@ -100,6 +128,13 @@ class CacheAndBatchTest(unittest.TestCase):
         self.assertTrue(second.cached)
         self.assertEqual(engine.cache_stats()["hits"], 1)
         self.assertEqual(engine.cache_stats()["misses"], 1)
+
+    def test_mutating_returned_appraisal_does_not_change_cache(self):
+        analyzer = JEV()
+        for _ in range(3):
+            result = analyzer.analyze("今天聊聊")
+            self.assertEqual(result.appraisal, Appraisal())
+            result.appraisal.goal_relevance = 1.0
 
     def test_cache_eviction_respects_capacity(self):
         engine = JEV(cache_size=1)

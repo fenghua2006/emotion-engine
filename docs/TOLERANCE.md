@@ -137,12 +137,15 @@ instant_load += min(max(0, tolerance_load_bias), min(0.20, meta_load_cap))
 ### 3.3 负荷包络
 
 ```text
-recovery      = exp(−elapsed_hours / 4.0)
+recovery      = exp(−elapsed_hours / max(0.1, recovery_hours))
 load          = max(instant_load, previous_load × recovery)
 overload_ratio = load / max(0.05, capacity)
 ```
 
-当前事件立即抬高负荷；没有新事件时按 4 小时半衰期回落。不是每 tick 直接清空，也不是无限累加。
+当前事件可以立即抬高负荷。默认的 `recovery_hours=4.0` 是指数衰减的时间常数。
+当瞬时负荷为零时，4 小时后保留前值的 36.8%，约 2.77 小时后保留一半。
+若要让残余负荷的半衰期为 H 小时，设 `recovery_hours=H / ln(2)`。
+持续的瞬时负荷和区间滞回也会影响角色实际恢复平静的时间。
 
 ### 3.4 区间判定
 

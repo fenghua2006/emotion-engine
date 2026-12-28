@@ -1,0 +1,15 @@
+; Standalone HTTP client example for Godot 4.
+config_version=5
+
+[application]
+config/name="NPC 情绪 · 本地接口演示"
+run/main_scene="res://main.tscn"
+
+[display]
+window/size/viewport_width=840
+window/size/viewport_height=440
+window/stretch/mode="canvas_items"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.043, 0.071, 0.106, 1)

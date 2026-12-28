@@ -25,6 +25,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from core import APPRAISAL_LIMITS, Appraisal
 from llm_client import call_llm
+from text_cues import find_cue
 
 NEUTRAL_CONFIDENCE = 0.15
 
@@ -47,7 +48,7 @@ _CUE_GROUPS: Dict[str, Tuple[str, ...]] = {
         "背叛", "欺骗", "被骗", "撒谎", "离开", "分手", "糟糕",
         "坏消息", "失败", "输", "痛苦", "委屈", "羞耻", "尴尬",
         "难受", "不舒服",
-        "不喜欢", "不爱", "不开心", "不高兴", "不想",
+        "不喜欢", "不太喜欢", "不爱", "不开心", "不高兴", "不想",
         "hate", "angry", "annoyed", "disappointed", "sad", "cry",
         "afraid", "scared", "anxious", "nervous", "stressed", "tired",
         "lonely", "betray", "lie", "lied", "leave", "break up",
@@ -82,7 +83,7 @@ _CUE_GROUPS: Dict[str, Tuple[str, ...]] = {
     ),
     "helpless": (
         "没办法", "无能为力", "只能", "不得不", "控制不了", "做不到",
-        "帮不了", "无能为力", "身不由己",
+        "帮不了", "身不由己",
         "helpless", "no choice", "can't help", "cannot help",
         "can't do", "unable",
     ),
@@ -108,7 +109,7 @@ _CUE_GROUPS: Dict[str, Tuple[str, ...]] = {
     ),
     "commitment": (
         "永远", "一直", "一辈子", "承诺", "答应你", "不会离开",
-        "陪你", "我保证",
+        "不会再离开", "陪你", "我保证",
         "forever", "always", "promise", "never leave", "stay with you",
     ),
     "question": (
@@ -116,12 +117,6 @@ _CUE_GROUPS: Dict[str, Tuple[str, ...]] = {
         "why", "how", "what", "really",
     ),
 }
-
-_NEGATIONS_CN = ("不", "没", "没有", "别", "无", "未", "并非")
-_NEGATIONS_EN = ("not ", "don't ", "do not ", "never ", "no ")
-_NEGATION_GROUPS = frozenset({"positive", "negative", "insult", "praise"})
-
-_ASCII_RE = re.compile(r"^[a-z0-9' ]+$")
 
 
 @dataclass(frozen=True)
@@ -165,39 +160,20 @@ def make_appraisal(values: Optional[Mapping[str, Any]] = None) -> Appraisal:
     })
 
 
-def _is_negated(text: str, index: int) -> bool:
-    window = text[max(0, index - 6):index]
-    if any(window.endswith(neg) for neg in _NEGATIONS_CN):
-        return True
-    return any(neg in window for neg in _NEGATIONS_EN)
-
-
-def _find_cue(text: str, cue: str) -> Optional[int]:
-    """返回首个非否定出现位置；英文用词边界避免子串误命中。"""
-    if _ASCII_RE.match(cue):
-        for match in re.finditer(r"(?<![a-z0-9])" + re.escape(cue) + r"(?![a-z0-9])", text):
-            if not _is_negated(text, match.start()):
-                return match.start()
-        return None
-    start = text.find(cue)
-    while start != -1:
-        if not _is_negated(text, start):
-            return start
-        start = text.find(cue, start + 1)
-    return None
-
-
 def _match_cues(text: str) -> List[Tuple[str, str]]:
     hits: List[Tuple[str, str]] = []
     for group, cues in _CUE_GROUPS.items():
         for cue in cues:
-            if _find_cue(text, cue) is not None:
+            if find_cue(text, cue) is not None:
                 hits.append((group, cue))
     return hits
 
 
 def _rule_result(text: str) -> JEVResult:
-    hits = _match_cues(text)
+    hits = _match_cues(text.lower())
+    if not hits:
+        # 未命中时相关度必须为零，否则每句闲聊都会给快通道注入激活。
+        return JEVResult(Appraisal(), NEUTRAL_CONFIDENCE, (), "fallback")
     counts = {group: 0 for group in _CUE_GROUPS}
     for group, _ in hits:
         counts[group] += 1
@@ -257,9 +233,6 @@ def _rule_result(text: str) -> JEVResult:
         "other_agency": other_agency,
         "social_evaluation": social,
     })
-
-    if not hits:
-        return JEVResult(appraisal, NEUTRAL_CONFIDENCE, (), "fallback")
 
     confidence = 0.20 + 0.15 * matched_groups + 0.03 * min(5, len(hits))
     evidence = tuple(f"{group}:{cue}" for group, cue in hits[:6])
@@ -336,7 +309,7 @@ class JEV:
         key = (normalized, llm_enabled, bool(force_llm))
         cached = self._cache_get(key)
         if cached is not None:
-            return replace(cached, cached=True)
+            return replace(cached, appraisal=replace(cached.appraisal), cached=True)
 
         result = _rule_result(normalized)
         if llm_enabled and (force_llm or result.confidence < self.confidence_threshold):
@@ -440,7 +413,8 @@ class JEV:
         if self.cache_size <= 0:
             return
         with self._lock:
-            self._cache[key] = value
+            # JEVResult 是冻结的，但内部 Appraisal 可变。外部调参不得污染缓存。
+            self._cache[key] = replace(value, appraisal=replace(value.appraisal))
             self._cache.move_to_end(key)
             while len(self._cache) > self.cache_size:
                 self._cache.popitem(last=False)

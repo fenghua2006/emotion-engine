@@ -38,6 +38,8 @@ source = [
     "core",
     "engine",
     "expression",
+    "game_api",
+    "game_server",
     "jev",
     "llm_client",
     "mcp_server",
@@ -46,6 +48,7 @@ source = [
     "noul",
     "proactive",
     "social",
+    "text_cues",
     "tolerance",
 ]
 omit = [

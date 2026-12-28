@@ -126,7 +126,7 @@ POST /api/replay
 
 ```text
 test_l6_mcp.py               16 tests（协议 / 工具 / stdio 子进程）
-全量                         523 tests OK（含可选场景 LLM 表达）
+全量                         601 tests OK（含可选场景 LLM 表达、本地配置存储、记忆纠错与情景卡）
 ruff check .                 All checks passed
 ```
 

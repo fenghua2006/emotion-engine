@@ -11,9 +11,10 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
+
+from text_cues import find_cue
 
 _CATEGORY_CUES: Dict[str, Tuple[str, ...]] = {
     "intimacy": (
@@ -51,11 +52,6 @@ _BASE_WEIGHTS: Dict[str, float] = {
     "threat": 0.85,
 }
 
-_NEGATIONS_CN = ("不", "没", "没有", "别", "无", "未", "并非")
-_NEGATIONS_EN = ("not ", "don't ", "do not ", "never ", "no ")
-
-_ASCII_RE = re.compile(r"^[a-z0-9' ]+$")
-
 
 @dataclass(frozen=True)
 class BoundarySignal:
@@ -73,27 +69,6 @@ class BoundarySignal:
             "categories": list(self.categories),
             "evidence": list(self.evidence),
         }
-
-
-def _is_negated(text: str, index: int) -> bool:
-    window = text[max(0, index - 6):index]
-    if any(window.endswith(neg) for neg in _NEGATIONS_CN):
-        return True
-    return any(neg in window for neg in _NEGATIONS_EN)
-
-
-def _find_cue(text: str, cue: str) -> Optional[int]:
-    if _ASCII_RE.match(cue):
-        for match in re.finditer(r"(?<![a-z0-9])" + re.escape(cue) + r"(?![a-z0-9])", text):
-            if not _is_negated(text, match.start()):
-                return match.start()
-        return None
-    start = text.find(cue)
-    while start != -1:
-        if not _is_negated(text, start):
-            return start
-        start = text.find(cue, start + 1)
-    return None
 
 
 def _category_weight(category: str, trust: Optional[float]) -> float:
@@ -119,7 +94,7 @@ def detect(text: str, *, trust: Optional[float] = None,
     hits: Dict[str, list[str]] = {}
     for category, cues in _CATEGORY_CUES.items():
         for cue in cues:
-            if _find_cue(normalized, cue) is not None:
+            if find_cue(normalized, cue) is not None:
                 hits.setdefault(category, []).append(cue)
 
     if not hits:

@@ -262,10 +262,17 @@ relationship_changes, scene{...}, config
 }
 ```
 
-`api_key` / `fallback_key` 只保存在 `dashboard/server.py` 的进程内存中：
+`api_key` / `fallback_key` 由 `llm_config_store.py` 持久化到本地：
 
+- Windows 使用 DPAPI 加密（`CryptProtectData`，文件里以 `dpapi:` 前缀 +
+  base64 保存）；其他平台退化为 0600 权限的明文文件；
+- 默认路径 `%LOCALAPPDATA%\emotion-engine\llm_config.json`，可用
+  `EMOTION_ENGINE_CONFIG_DIR` 覆盖；引擎启动时自动恢复，无需重新填写；
+- 写入为原子替换（临时文件 + `os.replace`），损坏或无法解密时按“未配置”处理；
 - `/api/scene/state`、回合响应与 `turn_log` 只返回
   `has_api_key` / `has_fallback_key`，不返回密钥本身；
+- `GET /api/llm/config` 返回公开配置（含 `storage` 元信息但不含 key），
+  `POST /api/llm/config` 合并并保存；两者都只接受本机请求；
 - 输入框留空表示保持当前 key；`clear_api_key` / `clear_fallback_key`
   为 `true` 时才清除；
 - 全局 key 为空且 `use_character_key=true` 时，使用自定义角色
@@ -291,7 +298,7 @@ fallback_key / fallback_url / fallback_model
 ## 6. 测试与验收
 
 ```bash
-python -m unittest test_l8_scene.py test_scene_dashboard.py test_scene_llm.py -v
+python -m unittest test_l8_scene.py test_scene_dashboard.py test_scene_llm.py test_llm_config_store.py -v
 ```
 
 - `test_l8_scene.py`（15）：关系存取与世界隔离、clamp / 自环、共享引擎拒绝、
@@ -300,22 +307,29 @@ python -m unittest test_l8_scene.py test_scene_dashboard.py test_scene_llm.py -v
 - `test_scene_dashboard.py`（13）：场景 payload、回合偏置与台词、用户回合、
   方向关系、负面 tension、重建保留 / 清空关系、配置变更清日志、引擎隔离、
   日志上限、非法输入、appraisal clamp、store 重开、页面接口冒烟。
-- `test_scene_llm.py`（10）：默认路径不调用 LLM、每角色一次 LLM 调用、
+- `test_scene_llm.py`（14）：默认路径不调用 LLM、每角色一次 LLM 调用、
   appraisal / 感染偏置 / 人设 / key 透传、密钥脱敏、空 key 保留与显式清除、
   异常回退、客户端失败回退、自定义角色 key 开关、LLM 设置不重建场景、
-  主动联系 send 使用 LLM、页面控件冒烟。
+  主动联系 send 使用 LLM、私聊复用本地保存配置、私聊 key 覆盖、无 key 回退
+  本地模板、环境变量 key、页面控件冒烟。
+- `test_llm_config_store.py`（8）：写入 / 读取往返、Windows DPAPI 落盘加密、
+  空 key 清除、缺失 / 损坏文件、公开视图脱敏、`has_settings`、删除、
+  配置目录环境变量覆盖。
 
 当前结果：
 
 ```text
-523 tests total, OK（含 L8.5 的 30 个测试）
+601 tests total, OK（含 L8.5 相关的 42 个测试（30 场景 + 12 私聊）、
+13 个记忆卫生测试、4 个记忆审计接口测试、14 个情景卡测试、
+本地配置存储的 8 个测试、22 个 QQ bridge 测试）
 ruff check . -> All checks passed
 coverage report -> 88% total（branch，gate 80）
 L1/L2/L5 六套 golden 无 diff
 ```
 
 L8 没有新增 golden：它不改变任何默认 tick 公式，只编排隔离引擎；契约由
-38 个 L8 测试、默认路径键集合不变、六套既有 golden 不变共同锁定。
+42 个 L8 测试（另加 8 个存储测试）、默认路径键集合不变、六套既有 golden
+不变共同锁定。
 LLM 层默认关闭，测试通过 monkeypatch 隔离网络，不依赖真实 key。
 
 ---
@@ -331,7 +345,8 @@ LLM 层默认关闭，测试通过 monkeypatch 隔离网络，不依赖真实 ke
   appraisal；后续可接入每个角色自己的 JEV / 记忆上下文。
 - **LLM 表达是逐角色串行调用**：3 个角色最多等待 3 × 15s；没有流式输出、
   并发请求或场景级 transcript。prompt 只包含角色人设、当前文本与引擎状态。
-- **LLM key 只存在进程内存**：服务重启即丢失；仪表盘 HTTP 未加认证，
+- **LLM key 有本地持久化，但加密强度依赖操作系统**：Windows 走 DPAPI，
+  其他平台是 0600 明文；`/api/llm/config` 仅限本机，但仪表盘 HTTP 未加认证，
   只应在本机 / 可信内网使用，生产环境需要 HTTPS 与访问控制。
 - **没有群体级归一化**：每个听者独立截断偏置。
 - **没有关系历史表**：只保留当前关系快照与最近 40 回合进程内日志。

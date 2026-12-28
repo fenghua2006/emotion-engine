@@ -53,10 +53,14 @@ python -m unittest test_l8_scene.py test_scene_dashboard.py test_scene_llm.py -v
 # L8.5 proactive contact
 python -m unittest test_l85_proactive.py test_proactive_dashboard.py -v
 
+# Private proactive (dashboard scheduler + QQ bridge polling)
+python -m unittest test_private_proactive_dashboard.py -v
+python -m unittest test_qq_bridge.py -v
+
 # Dashboard relation-memory isolation
 python -m unittest test_dashboard_memory.py -v
 
-# Full suite (523 tests)
+# Full suite (601 tests)
 python -m unittest discover
 
 # L6 JEV / MCP
@@ -107,7 +111,7 @@ uv run python C:\Users\Administrator\Desktop\furina_fresh.py    # Baseline + sce
 
 ## Architecture
 
-Core dynamics: `core.py` (no memory/tolerance/LLM imports). Atmosphere/scar pure transforms: `atmosphere.py`. Meta-emotion pure layer: `meta_emotion.py`. Composition root: `engine.py` (~1,725 lines). Control layer: `tolerance.py`. Relationship memory: `memory.py`. Presentation: `expression.py` + `llm_client.py`. Text entry: `jev.py` + `noul.py`. Multi-character contagion: `contagion.py`. Social scene orchestration: `social.py`. Proactive contact scheduling: `proactive.py`. MCP wrapper: `mcp_server.py`. Golden/reference harnesses: `fastline.py` + `l1_events.py`, `slowline.py` + `l2_events.py`, `l5_events.py` + `l5line.py`. No package structure yet. `characters/` holds per-character distillations. `dashboard/` holds the HTTP server, single-character panel, L7 multi-character lab, L8 friend scene, and L8.5 proactive controls.
+Core dynamics: `core.py` (no memory/tolerance/LLM imports). Atmosphere/scar pure transforms: `atmosphere.py`. Meta-emotion pure layer: `meta_emotion.py`. Composition root: `engine.py` (~1,725 lines). Control layer: `tolerance.py`. Relationship memory: `memory.py`. Presentation: `expression.py` + `llm_client.py` (text + `call_vision`). Text entry: `jev.py` + `noul.py`. Multi-character contagion: `contagion.py`. Social scene orchestration: `social.py`. Proactive contact scheduling: `proactive.py`. Local LLM config storage (DPAPI): `llm_config_store.py`. MCP wrapper: `mcp_server.py`. Golden/reference harnesses: `fastline.py` + `l1_events.py`, `slowline.py` + `l2_events.py`, `l5_events.py` + `l5line.py`. No package structure yet. `characters/` holds per-character distillations. `dashboard/` holds the HTTP server, single-character panel, L7 multi-character lab, L8 friend scene, and L8.5 proactive controls. `bridge/` holds the QQ OneBot v11 bridge and local sticker assets.
 
 ### L0 boundary
 
@@ -157,7 +161,7 @@ Meta-emotion is a **second-order process**: an emotion about a primary emotion (
 - Activation is relative to the channel reference: `felt_diff ≥ 0.04` and `raw_excess ≥ 0.03`; `trust` uses `trust_target(love)`, others use `Personality.baseline()`.
 - Neutral default: no profile means no preset “anger→shame”; `MetaEmotionProfile.kind_weights` / `action_bias` are optional character preferences, never written to `Personality`.
 - Not persisted: `MetaEmotionState` is per-tick; profile / enable flags are config and stay out of snapshots.
-- 25 tests in `test_l3_5_meta_emotion.py`; L5 adds 38, L5.1 adds 12, L4 adds 27, P0 adds 17, L6 adds 53, L7 adds 111, L8 adds 38 (including 10 optional scene LLM tests), L8.5 adds 30, dashboard relation-memory adds 6, and the full suite is 523. Demo: `characters/meta_emotion_demo.py`. Details: `docs/META_EMOTION.md`.
+- 25 tests in `test_l3_5_meta_emotion.py`; L5 adds 38, L5.1 adds 12, L4 adds 27, P0 adds 17, L6 adds 53, L7 adds 111, L8 adds 42 (including 14 optional scene LLM tests), L8.5 adds 30, dashboard relation-memory adds 8, local API storage adds 8, QQ bridge sticker/split/vision adds 17, vision client adds 3, and the full suite is 558. Demo: `characters/meta_emotion_demo.py`. Details: `docs/META_EMOTION.md`.
 
 ### Relationship memory (L4 v0.2)
 
@@ -237,8 +241,8 @@ Meta-emotion is a **second-order process**: an emotion about a primary emotion (
 - `record_turn(source_id, appraisals, boundary_violations=None)` updates listener → speaker for every listener: `valence = 0.5*goal_conduciveness + 0.5*social_evaluation`; trust `+0.02*valence`, love `+0.005*max(0,valence)`, familiarity `+0.004 + 0.006*goal_relevance`, tension `+0.04*max(0,-valence)`; boundary violation adds trust `-0.05` and tension `+0.08`. User turns increment the scene turn but update no peer relationships.
 - `step()` is the full library path (bias → tick all → record). The dashboard deliberately uses `biases_for()` + `respond()` once per actor + `record_turn()` to generate utterances without double ticking.
 - Scene engine emotional state is not persisted; relationships are. `FriendScene` changes no default tick behavior and adds no golden.
-- **Optional LLM utterance layer (default off)**: `dashboard/server.py` stores an in-memory `llm` block. When `llm.enabled=true`, `_scene_turn` still calls local `respond()` first (one tick), then per actor replaces `utterance` via `respond_llm(..., appraisal=appraisal, use_jev=False, contagion_bias=...)`. Network failure keeps the local template. API keys never enter scene snapshots / turn responses / turn logs: only `has_api_key` / `has_fallback_key` are public. `llm` is excluded from `_scene_signature`, so key/model changes do not rebuild the scene. Proactive `send` reuses `_scene_turn` and therefore follows the same switch.
-- 38 tests: `test_l8_scene.py` (15) + `test_scene_dashboard.py` (13) + `test_scene_llm.py` (10). Web lab: `dashboard/scene.html` + `/api/scene/*`. Details: `docs/L8_SOCIAL_SCENE.md`.
+- **Optional LLM utterance layer (default off)**: `dashboard/server.py` keeps an `llm` block and `llm_config_store.py` persists it locally (Windows DPAPI-encrypted keys, `%LOCALAPPDATA%/emotion-engine/llm_config.json`); startup restores it, and `/api/llm/config` exposes only public fields. When `llm.enabled=true`, `_scene_turn` still calls local `respond()` first (one tick), then per actor replaces `utterance` via `respond_llm(..., appraisal=appraisal, use_jev=False, contagion_bias=...)`. Network failure keeps the local template. API keys never enter scene snapshots / turn responses / turn logs: only `has_api_key` / `has_fallback_key` are public. `llm` is excluded from `_scene_signature`, so key/model changes do not rebuild the scene. Proactive `send` reuses `_scene_turn` and therefore follows the same switch.
+- 42 tests: `test_l8_scene.py` (15) + `test_scene_dashboard.py` (13) + `test_scene_llm.py` (14); `test_llm_config_store.py` adds 8. Web lab: `dashboard/scene.html` + `/api/scene/*` + `/api/llm/config`. Details: `docs/L8_SOCIAL_SCENE.md`.
 - Deferred: per-character appraisals, learned relationship updates, relationship history, LLM concurrency / streaming / scene transcript, group-level normalization.
 
 ### L8.5 proactive contact (v0)
@@ -369,7 +373,7 @@ Desktop script, not in repo. Connects engine → VTube Studio (port 8001, expres
 3. **No hard ceiling** — `saturate(x)` provides natural diminishing returns. `log₁₀` perception compression.
 4. **Chinese-first** — comments, variable names in Chinese. README in Chinese. User communicates in Chinese.
 5. **Before touching engine.py** — the user has strong opinions on emotion theory. Discuss design changes before implementing. Present paper evidence.
-6. **API keys are in bridge scripts**, never in engine.py or committed files.
+6. **API keys are never in engine.py or committed files.** Local dashboard keys live in `llm_config_store` (`%LOCALAPPDATA%/emotion-engine/llm_config.json`, DPAPI-encrypted on Windows); bridge keys come from env / bridge scripts. Only localhost may write the stored config; `/api/vision` is also localhost-only because it spends API credits.
 7. **Golden sets are behavior contracts** — changing `core.py` formulas or L1/L2 reference-line behavior requires regenerating the affected fixture and reviewing every diff. Keep all four L1/L2 legacy/current goldens unchanged unless that path itself changes. New layers must keep them unchanged when disabled. L3 has no golden by design; its contract is pure-function tests, engine A/B, and one exact pre-L3 compatibility value. L3.5 also adds no golden: its contract is trace-key compatibility, bit-identical base state with meta on/off, and 25 dedicated tests. L5 adds two tolerance goldens (`current` multi-domain and frozen `legacy` scalar); `--legacy --check` must always pass, and the legacy fixture is immutable unless the scalar path itself is intentionally changed. L7 has no golden: its contract is default-path key-set compatibility, the 111 dedicated tests, and all six existing goldens remaining unchanged when contagion is off. L8 also has no golden: it only orchestrates isolated engines and persisted relationships; its contract is the 38 dedicated tests (including the 10 default-off LLM tests) plus the unchanged default path and six goldens. L8.5 adds no golden: it only reads state and schedules ordinary scene turns; its contract is the 30 dedicated tests, default-path key-set compatibility, and all six goldens remaining unchanged.
 
 ## Related files (Desktop, not in repo)

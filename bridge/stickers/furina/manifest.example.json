@@ -1,0 +1,13 @@
+{
+  "default": ["default.png"],
+  "joy": ["happy_01.png", "happy_02.gif"],
+  "sadness": ["sad_01.png"],
+  "anger": ["angry_01.png"],
+  "fear": ["nervous_01.png"],
+  "love": ["love_01.png"],
+  "disgust": ["disgust_01.png"],
+  "surprise": ["surprise_01.png"],
+  "trust": ["smile_01.png"],
+  "longing": ["waiting_01.png"],
+  "guilt": ["sorry_01.png"]
+}

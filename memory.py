@@ -32,7 +32,7 @@ import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 DEFAULT_DB_PATH = "memory.db"
@@ -355,6 +355,238 @@ def _truncate_to_budget(lines: Sequence[str], budget_chars: int,
 
 
 # ══════════════════════════════════════════════════════
+# 记忆卫生：防止把安抚、假设、转述和代词对象写成事实
+# ══════════════════════════════════════════════════════
+
+_CLAUSE_BREAK_RE = re.compile(r"[，。！？；,.!?;\s]")
+_QUOTE_SPAN_RE = re.compile(r"“[^”]*”|\"[^\"]*\"|「[^」]*」|『[^』]*』")
+_CONDITIONAL_MARKERS = (
+    "如果", "要是", "假如", "假设", "万一", "若是", "若",
+    "是不是", "难道", "是否", "会不会", "能不能", "可不可以",
+    "要不要", "要么",
+)
+_REPORTED_MARKERS = (
+    "他说", "她说", "你说", "我说", "我说过", "你刚才说", "你之前说",
+    "有人说", "别人说", "听说", "据说", "我妈说", "我爸说", "我妈说",
+    "老师说", "朋友说",
+)
+_NEGATION_PREFIXES = ("没有", "并不是", "不是", "并不", "从未", "不曾", "从没")
+_BAD_OBJECT_EXACT = {
+    "你", "我", "他", "她", "它", "您", "你们", "我们", "他们", "她们",
+    "大家", "这样", "那样", "这个", "那个", "这种", "那种", "这么", "那么",
+    "什么", "谁", "哪", "人", "自己", "我自己",
+}
+_DEICTIC_OBJECT_RE = re.compile(
+    r"^(?:你|我|他|她|它|您|你们|我们|他们|她们|大家|自己|我自己)"
+    r"(?:这样|那样|这么|那么|这|那)"
+)
+_CARE_OBJECT_PREFIXES = (
+    "担心", "害怕", "怕", "难过", "伤心", "哭", "自责", "内疚",
+    "有压力", "累", "想太多", "多想", "着急", "焦虑", "生气",
+    "不开心", "委屈", "为我", "替我", "操心", "挂念", "惦记",
+)
+
+
+def _quote_spans(text: str) -> List[tuple[int, int]]:
+    return [(match.start(), match.end())
+            for match in _QUOTE_SPAN_RE.finditer(text)]
+
+
+def _inside_quote(start: int, end: int,
+                  spans: Sequence[tuple[int, int]]) -> bool:
+    return any(left <= start and end <= right for left, right in spans)
+
+
+def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    left = 0
+    for match in _CLAUSE_BREAK_RE.finditer(text[:start]):
+        left = match.end()
+    match = _CLAUSE_BREAK_RE.search(text, start)
+    right = match.start() if match else len(text)
+    return left, max(right, end)
+
+
+def _unsafe_object(value: str, *, boundary: bool = False) -> bool:
+    value = (value or "").strip()
+    if not value:
+        return True
+    if value in _BAD_OBJECT_EXACT:
+        return True
+    if _DEICTIC_OBJECT_RE.match(value):
+        return True
+    if boundary and any(value.startswith(p) for p in _CARE_OBJECT_PREFIXES):
+        return True
+    return False
+
+
+def _candidate_is_safe(label: str, text: str, start: int, end: int,
+                       captured: str) -> bool:
+    """高精度抽取：排除条件句、转述、引号和代词/安抚对象。
+
+    这不是语义理解，只是把 v0.1 规则容易写错的几类情况挡在入库前。
+    note 是用户显式“记住”，仍然保留原文。
+    """
+    if label == "note":
+        return True
+    clause_start, clause_end = _clause_bounds(text, start, end)
+    clause = text[clause_start:clause_end]
+    if any(marker in clause for marker in _CONDITIONAL_MARKERS):
+        return False
+    if any(marker in clause for marker in _REPORTED_MARKERS):
+        return False
+    if _inside_quote(start, end, _quote_spans(text)):
+        return False
+    prefix = text[max(clause_start, start - 6):start]
+    if any(prefix.endswith(marker) for marker in _NEGATION_PREFIXES):
+        return False
+    if label in ("preference.like", "preference.dislike", "boundary"):
+        if _unsafe_object(captured, boundary=(label == "boundary")):
+            return False
+    return True
+
+
+def _fact_is_usable(fact: UserFact) -> bool:
+    """读取侧的兜底：旧库里已经写错的事实也不再进入召回 / 摘要。"""
+    if fact.status != "active":
+        return False
+    value = (fact.value or "").strip()
+    if not value:
+        return False
+    if fact.category == "preference":
+        for prefix in ("不喜欢", "喜欢"):
+            if value.startswith(prefix):
+                value = value[len(prefix):]
+                break
+        return not _unsafe_object(value)
+    if fact.category == "boundary":
+        for prefix in ("我不接受", "我受不了", "不要", "别再", "请别", "别"):
+            if value.startswith(prefix):
+                value = value[len(prefix):]
+                break
+        return not _unsafe_object(value, boundary=True)
+    if fact.category == "identity":
+        if value.startswith("名字："):
+            value = value[3:]
+        return bool(value) and value not in _BAD_OBJECT_EXACT
+    return True
+
+
+# ══════════════════════════════════════════════════════
+# 情景记忆候选（v0.3）
+# ══════════════════════════════════════════════════════
+
+# 只做高精度触发：情绪、关系事件、人生节点和明确记忆请求。
+# 不追求「每句话都记」，否则卡片会变成聊天记录的替代品。
+_EPISODE_AFFECT_MARKERS = (
+    "难过", "伤心", "想哭", "哭了", "生气", "愤怒", "害怕", "恐惧",
+    "焦虑", "紧张", "崩溃", "委屈", "孤独", "寂寞", "累", "疲惫",
+    "压力", "烦", "痛苦", "失望", "开心", "高兴", "激动", "感动",
+    "安心", "温暖", "幸福", "喜欢", "爱", "讨厌", "恨", "想念",
+    "担心", "心疼", "抱歉", "对不起", "原谅", "吵架", "和好",
+    "骂", "批评", "夸奖", "表扬", "拒绝", "冷落", "失约", "迟到",
+)
+_EPISODE_EVENT_MARKERS = (
+    "今天", "昨天", "明天", "刚才", "后来", "那次", "那天", "以前",
+    "之前", "以后", "最近", "答应", "约好", "说过", "忘了", "发生",
+    "老板", "工作", "考试", "面试", "生病", "医院", "家人", "朋友",
+)
+_EPISODE_RELATION_MARKERS = (
+    "想你", "想我", "喜欢你", "爱我", "别走", "离开我", "不要离开",
+    "分手", "见你", "陪你", "等你", "舍不得", "对不起", "原谅",
+)
+_EPISODE_MILESTONE_MARKERS = (
+    "生日", "纪念日", "第一次", "最后一次", "结婚", "搬家",
+    "毕业", "旅行", "见面",
+)
+_EPISODE_TRIVIAL_RE = re.compile(
+    r"^(?:你好|您好|嗨|哈喽|hello|hi|在吗|在么|在不在|早|早安|"
+    r"早上好|晚安|好的|好|嗯+|哦+|行|可以|没问题|谢谢|多谢|感谢|"
+    r"哈哈+|嘿嘿|ok|okay|[?？!！.。,，…~\s]+)$",
+    re.IGNORECASE,
+)
+_EPISODE_MAX_SUMMARY = 120
+
+
+def _emotion_activation(emotion_snap: Dict[str, float]) -> float:
+    """把「离中性 0.5 有多远」压成 0~1，避免高基线被当成强事件。"""
+    if not emotion_snap:
+        return 0.0
+    deviation = max(abs(float(value) - 0.5) for value in emotion_snap.values())
+    return _clamp(deviation * 2.0, 0.0, 1.0)
+
+
+def _appraisal_intensity(appraisal: Dict[str, float]) -> float:
+    if not appraisal:
+        return 0.0
+    values = (
+        abs(float(appraisal.get("goal_relevance", 0.0))),
+        abs(float(appraisal.get("goal_conduciveness", 0.0))),
+        abs(float(appraisal.get("social_evaluation", 0.0))),
+        abs(float(appraisal.get("other_agency", 0.0))),
+        abs(1.0 - float(appraisal.get("expectedness", 0.5))),
+        abs(float(appraisal.get("coping_potential", 0.5)) - 0.5) * 0.5,
+    )
+    return _clamp(max(values), 0.0, 1.0)
+
+
+def _episode_significance(text: str, appraisal: Dict[str, float],
+                          emotion_snap: Dict[str, float]) -> float:
+    """确定性的事件显著性。只用于决定「值不值得留一张卡」。"""
+    body = (text or "").strip()
+    if not body or _EPISODE_TRIVIAL_RE.fullmatch(body):
+        return 0.0
+
+    compact = re.sub(r"\s+", " ", body)
+    length = len(compact)
+    if length < 4:
+        return 0.0
+
+    affect_hits = sum(1 for marker in _EPISODE_AFFECT_MARKERS
+                      if marker in compact)
+    event_hits = sum(1 for marker in _EPISODE_EVENT_MARKERS
+                     if marker in compact)
+    relation_hits = sum(1 for marker in _EPISODE_RELATION_MARKERS
+                        if marker in compact)
+    milestone_hits = sum(1 for marker in _EPISODE_MILESTONE_MARKERS
+                         if marker in compact)
+
+    explicit = "记住" in compact or "别忘" in compact
+    strong_event = bool(event_hits) and _appraisal_intensity(appraisal) >= 0.55
+    # 只有时间 / 场景词不够：必须有情绪、关系、人生节点或强 appraisal
+    # 支撑，避免“今天吃了拉面”在角色难过时也被写成往事。
+    if not (affect_hits or relation_hits or milestone_hits
+            or explicit or strong_event):
+        return 0.0
+
+    score = min(0.18, 0.03 * length)
+    if affect_hits:
+        score += 0.16 + min(0.18, 0.06 * affect_hits)
+    if event_hits:
+        score += 0.08 + min(0.10, 0.04 * event_hits)
+    if relation_hits:
+        score += 0.12 + min(0.12, 0.06 * relation_hits)
+    if milestone_hits:
+        score += 0.15 + min(0.10, 0.05 * milestone_hits)
+    score += 0.34 * _appraisal_intensity(appraisal)
+    score += 0.24 * _emotion_activation(emotion_snap)
+    if explicit:
+        score += 0.15
+    return round(_clamp(score, 0.0, 1.0), 3)
+
+
+def _episode_summary(text: str) -> str:
+    body = re.sub(r"\s+", " ", (text or "").strip()).strip(
+        "，。！？,.!?;；:：、 ",
+    )
+    if not body:
+        return ""
+    body_limit = _EPISODE_MAX_SUMMARY - len("对方说：")
+    if len(body) > body_limit:
+        body = body[:body_limit - 1].rstrip() + "…"
+    return f"对方说：{body}"
+
+
+# ══════════════════════════════════════════════════════
 # SQLite 存储
 # ══════════════════════════════════════════════════════
 
@@ -563,6 +795,30 @@ class RelationshipMemoryStore:
         ).fetchone()
         return self._row_to_card(row) if row else None
 
+    def forget_card(self, card_id: int, character_id: str,
+                    user_id: str) -> bool:
+        """软删除一张卡片；保留 raw_ref / 审计信息，不物理删除。"""
+        cursor = self.db.execute(
+            """UPDATE memory_cards SET status='deleted'
+               WHERE id=? AND character_id=? AND user_id=?
+                 AND status!='deleted'""",
+            (int(card_id), character_id, user_id),
+        )
+        self.db.commit()
+        return cursor.rowcount > 0
+
+    def list_cards(self, character_id: str, user_id: str,
+                   include_inactive: bool = False,
+                   limit: int = 200) -> List[MemoryCard]:
+        sql = "SELECT * FROM memory_cards WHERE character_id=? AND user_id=?"
+        if not include_inactive:
+            sql += " AND status='active'"
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        rows = self.db.execute(
+            sql, (character_id, user_id, int(limit)),
+        ).fetchall()
+        return [self._row_to_card(row) for row in rows]
+
     def _row_to_card(self, row: sqlite3.Row) -> MemoryCard:
         return MemoryCard(
             id=row["id"],
@@ -648,6 +904,18 @@ class RelationshipMemoryStore:
         sql += " ORDER BY last_confirmed DESC"
         rows = self.db.execute(sql, params).fetchall()
         return [self._row_to_fact(row) for row in rows]
+
+    def forget_fact(self, fact_id: int, character_id: str,
+                    user_id: str) -> bool:
+        """软删除一条事实；摘要 / 召回会立即看不到它。"""
+        cursor = self.db.execute(
+            """UPDATE user_facts SET status='deleted'
+               WHERE id=? AND character_id=? AND user_id=?
+                 AND status!='deleted'""",
+            (int(fact_id), character_id, user_id),
+        )
+        self.db.commit()
+        return cursor.rowcount > 0
 
     def _row_to_fact(self, row: sqlite3.Row) -> UserFact:
         return UserFact(
@@ -832,7 +1100,10 @@ class RelationshipMemoryStore:
 
         不调用 LLM，也不读原文；同一份数据永远得到同一句话。
         """
-        facts = self.get_facts(character_id, user_id)
+        facts = [
+            fact for fact in self.get_facts(character_id, user_id)
+            if _fact_is_usable(fact)
+        ]
         loops = self.get_open_loops(character_id, user_id, limit=3)
         cards = self.recent_cards(
             character_id, user_id, days=36500.0, limit=20,
@@ -918,6 +1189,18 @@ class RelationshipMemoryStore:
             (now, loop_id),
         )
         self.db.commit()
+
+    def forget_open_loop(self, loop_id: int, character_id: str,
+                         user_id: str, now: Optional[float] = None) -> bool:
+        now = now or time.time()
+        cursor = self.db.execute(
+            """UPDATE open_loops SET status='cancelled', closed_at=?
+               WHERE id=? AND character_id=? AND user_id=?
+                 AND status='open'""",
+            (now, int(loop_id), character_id, user_id),
+        )
+        self.db.commit()
+        return cursor.rowcount > 0
 
     def get_open_loops(self, character_id: str, user_id: str,
                        include_closed: bool = False,
@@ -1048,6 +1331,8 @@ class RelationshipMemoryStore:
         scored = []
         for fact in facts:
             if fact.confidence < min_confidence:
+                continue
+            if not _fact_is_usable(fact):
                 continue
             lexical = _lexical_score(
                 query_tokens,
@@ -1276,6 +1561,10 @@ class MemoryExtractor:
                 captured = match.group(1).strip("，。！？,.!? ")
                 if not captured:
                     continue
+                if not _candidate_is_safe(
+                    label, text, match.start(), match.end(), captured,
+                ):
+                    continue
 
                 if label == "note":
                     candidate = MemoryCandidate(
@@ -1443,12 +1732,19 @@ class MemoryService:
                  extractor: Optional[MemoryExtractor] = None,
                  gate: Optional[MemoryWriteGate] = None,
                  auto_summary: bool = True,
-                 max_writes_per_turn: int = 4):
+                 max_writes_per_turn: int = 4,
+                 capture_episodes: bool = False,
+                 episode_min_score: float = 0.55,
+                 max_episodes_per_day: int = 12):
         self.store = store or RelationshipMemoryStore()
         self.extractor = extractor or MemoryExtractor()
         self.gate = gate or MemoryWriteGate()
         self.auto_summary = bool(auto_summary)
         self.max_writes_per_turn = max(1, int(max_writes_per_turn))
+        # 默认关闭，保持库 / 旧调用方的行为不变；仪表盘显式开启。
+        self.capture_episodes = bool(capture_episodes)
+        self.episode_min_score = _clamp(float(episode_min_score), 0.0, 1.0)
+        self.max_episodes_per_day = max(0, int(max_episodes_per_day))
         self.last_gate_decisions: List[Dict[str, str]] = []
 
     def remember_turn(self, character_id: str, user_id: str, user_text: str,
@@ -1528,9 +1824,106 @@ class MemoryService:
             ))
             stored.append({"type": "card", "id": card_id})
 
+        if self.capture_episodes and accepted < self.max_writes_per_turn:
+            self._maybe_store_episode(
+                character_id, user_id, user_text,
+                appraisal=appraisal_dict, emotion_snap=emotion_dict,
+                raw_ref=raw_ref, now=now, stored=stored,
+                accepted=accepted,
+            )
+
         if stored and self.auto_summary:
             self.refresh_summary(character_id, user_id, now=now)
         return stored
+
+    def _maybe_store_episode(self, character_id: str, user_id: str,
+                             user_text: str,
+                             appraisal: Dict[str, float],
+                             emotion_snap: Dict[str, float],
+                             raw_ref: Optional[str],
+                             now: float,
+                             stored: List[Dict[str, Any]],
+                             accepted: int) -> None:
+        """把有显著情绪 / 关系意义的一轮对话压缩成一张 episode 卡。
+
+        这是 v0.3 的「往事」入口：只存对方说过的一句压缩摘要，不存整段
+        对话，也不把角色回复写进记忆。结构化事实 / 边界 / 承诺仍走原路径。
+        """
+        if accepted >= self.max_writes_per_turn:
+            return
+        # 已有卡片或开放循环时不再叠一张同义 episode；
+        # 只有事实 / 边界仍允许附加情景上下文。
+        if any(item.get("type") in ("card", "open_loop") for item in stored):
+            return
+        if raw_ref and self.store.has_card_raw_ref(
+            character_id, user_id, raw_ref,
+        ):
+            return
+
+        significance = _episode_significance(
+            user_text, appraisal, emotion_snap,
+        )
+        if significance < self.episode_min_score:
+            return
+
+        summary = _episode_summary(user_text)
+        if not summary:
+            return
+
+        recent = self.store.recent_cards(
+            character_id, user_id, days=1.0, limit=100, now=now,
+        )
+        episode_count = sum(1 for card in recent if card.kind == "episode")
+        if episode_count >= self.max_episodes_per_day:
+            self.last_gate_decisions.append({
+                "summary": summary,
+                "reason": "daily_episode_budget",
+                "action": "skip",
+            })
+            return
+
+        tags = ["episode"]
+        if emotion_snap:
+            dominant = max(emotion_snap, key=emotion_snap.get)
+            tags.append(dominant)
+        if "记住" in user_text or "别忘" in user_text:
+            tags.append("explicit")
+        if any(marker in user_text for marker in _EPISODE_MILESTONE_MARKERS):
+            tags.append("milestone")
+
+        candidate = MemoryCandidate(
+            kind="episode",
+            summary=summary,
+            category="episode",
+            confidence=round(min(0.9, 0.55 + 0.35 * significance), 2),
+            tags=tags,
+        )
+        decision = self.gate.decide(
+            candidate, self.store, character_id, user_id, now=now,
+        )
+        self.last_gate_decisions.append({
+            "summary": summary,
+            "reason": decision.reason,
+            "action": decision.action,
+        })
+        if not decision.accept:
+            return
+
+        card_id = self.store.add_card(MemoryCard(
+            summary=summary,
+            character_id=character_id,
+            user_id=user_id,
+            kind="episode",
+            tags=tags,
+            appraisal=appraisal,
+            emotion_snap=emotion_snap,
+            salience=round(_clamp(significance, 0.3, 1.0), 3),
+            confidence=candidate.confidence,
+            source="user_said",
+            raw_ref=raw_ref,
+            created_at=now,
+        ))
+        stored.append({"type": "card", "id": card_id, "kind": "episode"})
 
     def remember_event(self, character_id: str, user_id: str, summary: str,
                        kind: str = "episode",
@@ -1595,7 +1988,54 @@ class MemoryService:
         result = self.store.recall(query, character_id, user_id)
         return self.store.render_context(result, budget_chars=budget_chars)
 
-    def forget(self, character_id: str, user_id: str) -> None:
+    def audit(self, character_id: str, user_id: str,
+              limit: int = 200) -> Dict[str, Any]:
+        """返回当前关系域的可审计记忆；不进入 prompt，只供本地面板 / 排查。"""
+        relationship = self.store.get_relationship(character_id, user_id)
+        facts = self.store.get_facts(
+            character_id, user_id, active_only=False,
+        )
+        cards = self.store.list_cards(
+            character_id, user_id, include_inactive=True, limit=limit,
+        )
+        loops = self.store.get_open_loops(
+            character_id, user_id, include_closed=True, limit=limit,
+        )
+        return {
+            "summary": relationship.summary,
+            "facts": [
+                {**asdict(fact), "usable": _fact_is_usable(fact)}
+                for fact in facts
+            ],
+            "cards": [asdict(card) for card in cards],
+            "open_loops": [asdict(loop) for loop in loops],
+        }
+
+    def forget(self, kind: str, record_id: int, character_id: str,
+               user_id: str, now: Optional[float] = None) -> bool:
+        """用户纠正记忆：软删除后立即重算关系摘要。"""
+        kind = str(kind or "").strip().lower()
+        if kind == "fact":
+            removed = self.store.forget_fact(
+                record_id, character_id, user_id,
+            )
+        elif kind == "card":
+            removed = self.store.forget_card(
+                record_id, character_id, user_id,
+            )
+        elif kind == "loop":
+            removed = self.store.forget_open_loop(
+                record_id, character_id, user_id, now=now,
+            )
+        else:
+            raise ValueError(f"unknown memory kind: {kind!r}")
+        if removed:
+            self.store.update_relationship_summary(
+                character_id, user_id, force=True, now=now,
+            )
+        return removed
+
+    def forget_user(self, character_id: str, user_id: str) -> None:
         self.store.forget_user(character_id, user_id)
 
 

@@ -206,7 +206,8 @@
   不改角色间关系
 - 场景引擎状态不持久化，只持久化关系；不写 `Personality`，六套 golden 不变
 - 28 个 L8 测试（15 库内 + 13 仪表盘）；全量 483 tests OK；ruff clean
-  （后续可选场景 LLM 表达追加 10 个，L8 合计 38；全量 523）
+  （后续可选场景 LLM 表达追加 14 个，L8 合计 42；本地配置存储追加 8 个；
+  QQ bridge 表情包、拆条与识图追加 17 个；全量 558）
 - 网页实验台：`python dashboard/server.py` → `http://localhost:9020/scene`；
   2–4 角色、连续对话、关系表、感染边、逐回合结算
 - 详细设计见 `docs/L8_SOCIAL_SCENE.md`
@@ -224,9 +225,10 @@
   `llm.enabled` 时复用的回合由 LLM 写台词
 - `POST /api/scene/proactive`：check / send；支持 `now` 回放与 `actor_id`
 - 可选场景 LLM 表达（默认关闭）：`/scene` 大模型卡片；开启后每角色仍只 tick
-  一次，LLM 只替换台词；失败回退本地模板；密钥仅进程内存，状态 / 响应 /
-  日志只暴露 `has_api_key` / `has_fallback_key`；LLM 设置不进入场景签名
-- 17 个核心 + 13 个仪表盘 tests（30）；全量 523 tests OK；ruff clean；
+  一次，LLM 只替换台词；失败回退本地模板；密钥由 `llm_config_store.py`
+  本地保存（Windows DPAPI 加密），重启自动恢复，状态 / 响应 / 日志只暴露
+  `has_api_key` / `has_fallback_key`；LLM 设置不进入场景签名
+- 17 个核心 + 13 个仪表盘 tests（30）；全量 601 tests OK；ruff clean；
   coverage 88%（branch）；六套 golden 无 diff
 - 详细设计见 `docs/L8_5_PROACTIVE_CONTACT.md`
 - 仍未做：调度状态持久化、后台定时自动发送、流式 / 并发 LLM 台词、逐条已读

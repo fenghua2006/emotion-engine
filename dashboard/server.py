@@ -33,7 +33,9 @@ from engine import (
 )
 from memory import MemoryService, RelationshipMemoryStore
 from jev import analyze as analyze_text, make_appraisal
+from llm_client import call_vision, DEFAULT_VISION_MODEL
 from noul import detect as detect_boundary
+from text_cues import find_cue
 from contagion import (
     ContagionEdge,
     ContagionNetwork,
@@ -41,7 +43,8 @@ from contagion import (
     DirectionalRelationship,
 )
 from social import FriendScene, PeerRelationshipStore, SceneActor
-from proactive import ProactiveConfig
+from proactive import ProactiveConfig, ProactiveScheduler
+import llm_config_store
 
 # ═══════════════════════════════════════════════
 # 角色加载器
@@ -84,6 +87,48 @@ def _default_character():
 # 通用事件分类（无角色关键词时用）
 # ═══════════════════════════════════════════════
 
+def _appraisal_has_signal(appraisal) -> bool:
+    """角色 trigger 映射未命中时返回 Appraisal() 默认值，不能覆盖文本分类。"""
+    neutral = Appraisal()
+    return any(
+        abs(
+            float(getattr(appraisal, name, 0.0))
+            - float(getattr(neutral, name, 0.0))
+        ) > 1e-9
+        for name in APPRAISAL_LIMITS
+    )
+
+
+def event_appraisal(text: str, appraise_fn=None) -> Appraisal:
+    """私聊文本 → appraisal。
+
+    优先使用角色专属 trigger（例如“被质疑/审判”）；未命中时退回 JEV，
+    仅在 JEV 出错时使用通用分类。
+    """
+    if appraise_fn:
+        try:
+            specific = appraise_fn(text)
+        except Exception:
+            specific = None
+        if specific is not None and _appraisal_has_signal(specific):
+            return specific
+
+    # JEV 正常返回的中性结果也有效，不能再把否定句送去做裸子串匹配。
+    try:
+        return analyze_text(text).appraisal
+    except Exception:
+        return classify_generic(text)
+
+
+def _private_intimacy_boundary(text: str, trust: float) -> bool:
+    """保留私聊的低信任门槛，排除否定句和“抱歉”等非亲密表达。"""
+    if trust >= 0.5:
+        return False
+    cues = ("老公", "老婆", "亲爱的", "宝贝", "我爱你", "喜欢你", "娶", "嫁", "吻", "抱")
+    text = text.replace("抱歉", "").replace("抱怨", "")
+    return any(find_cue(text, cue) is not None for cue in cues)
+
+
 def classify_generic(text: str) -> Appraisal:
     """根据自然语言推断 appraisal，不依赖角色关键词"""
     t = text.strip()
@@ -117,10 +162,7 @@ def classify_generic(text: str) -> Appraisal:
         return Appraisal(goal_relevance=0.5, goal_conduciveness=0.0,
                          expectedness=0.2, other_agency=0.3,
                          coping_potential=0.6, social_evaluation=0.0)
-    # 默认闲聊
-    return Appraisal(goal_relevance=0.4, goal_conduciveness=0.05,
-                     expectedness=0.6, other_agency=0.3,
-                     coping_potential=0.6, social_evaluation=0.1)
+    return Appraisal()
 
 
 # ═══════════════════════════════════════════════
@@ -335,6 +377,16 @@ _state = {
     "custom_desc": "",   # 角色描述（LLM prompt 用）
 }
 
+# 私聊主动联系调度器。只服务当前单角色引擎，和 /scene 的调度器互相独立；
+# 状态不持久化，引擎被 reset / switch / custom 替换时自动重建。
+_private_proactive_state = {
+    "scheduler": None,
+    "engine_ref": None,
+    "actor_id": "",
+    "user_id": "",
+    "config": None,
+}
+
 
 def _memory_character_id(char_id: str, char_name: str = "") -> str:
     """持久记忆的角色键。
@@ -376,6 +428,9 @@ def _get_memory_service() -> MemoryService | None:
             RelationshipMemoryStore(
                 _state.get("memory_db_path") or DEFAULT_MEMORY_DB_PATH,
             ),
+            # 仪表盘是实机对话入口：开启 v0.3 情景卡；
+            # 记忆库默认仍保持 capture_episodes=False，旧调用方行为不变。
+            capture_episodes=True,
         )
     except Exception as exc:
         _state["memory_last_error"] = str(exc)
@@ -449,7 +504,7 @@ def tolerance_history_point(data: dict) -> dict:
 def build_state_response() -> dict:
     engine = _state["engine"]
     s = engine.state
-    dom = _dominant_channel(s)
+    dom = _dominant_channel(s, getattr(engine, "personality", None))
     felt = s.felt_all()
     scars = engine.scars.all_scars()
 
@@ -461,11 +516,14 @@ def build_state_response() -> dict:
         "felt": felt,
         "atmosphere": round(-engine.atmosphere, 3),  # 翻转：正值=轻松，负值=紧绷
         "tolerance": engine.tolerance.to_dict(),
-        "dominant": dom or "neutral",
-        "dominant_value": round(getattr(s, dom.replace("_dominant", ""), 0), 3) if dom and dom.replace("_dominant", "") in s.to_dict() else 0,
+        "dominant": dom,
+        "dominant_value": round(getattr(s, dom.removesuffix("_dominant"), 0.0), 3),
         "shock_channels": [],
-        "scars": [{"tag": s.tag, "count": s.trigger_count, "shift": round(s.threshold_shift, 3)}
-                  for s in scars] if scars else [],
+        "scars": [
+            {"tag": tag, "count": engine.scars.patterns[tag].trigger_count,
+             "shift": round(shift, 3)}
+            for tag, shift in (scars or {}).items()
+        ],
         "memory": {
             "flash": _count_memories(engine, "flash"),
             "long_term": _count_memories(engine, "long_term"),
@@ -651,7 +709,7 @@ def _contagion_signature(config):
 
 def _contagion_snapshot(engine):
     state = engine.state
-    dominant = _dominant_channel(state) or "neutral"
+    dominant = _dominant_channel(state, engine.personality)
     return {
         "raw": {key: round(float(value), 6) for key, value in state.to_dict().items()},
         "felt": {key: round(float(value), 6) for key, value in state.felt_all().items()},
@@ -1047,6 +1105,150 @@ def _scene_llm_apply(raw=None):
     return _scene_state["llm"]
 
 
+def _event_llm_settings(payload):
+    """解析 /api/event 的 LLM 设置。
+
+    优先使用请求自带的 key；没有时复用 /scene 里已经配置好的服务端
+    LLM 设置。返回值只给 respond_llm 使用，不得写进响应或日志。
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    api_key = str(payload.get("api_key") or "").strip()
+    if api_key:
+        # 兼容旧行为：只给 key 时，Kimi 和 DeepSeek 都试。
+        return {
+            "api_key": api_key,
+            "base_url": str(
+                payload.get("base_url") or "https://api.moonshot.cn/v1"
+            ).strip(),
+            "model": str(
+                payload.get("model") or "moonshot-v1-8k"
+            ).strip(),
+            "fallback_key": str(
+                payload.get("fallback_key") or api_key
+            ).strip() or None,
+            "fallback_url": str(
+                payload.get("fallback_url") or "https://api.deepseek.com/v1"
+            ).strip(),
+            "fallback_model": str(
+                payload.get("fallback_model") or "deepseek-chat"
+            ).strip(),
+        }
+
+    scene_llm = _scene_state.get("llm") or {}
+    if scene_llm.get("enabled") and scene_llm.get("api_key"):
+        return {
+            "api_key": str(scene_llm.get("api_key") or ""),
+            "base_url": str(
+                scene_llm.get("base_url") or SCENE_LLM_BASE_URL
+            ),
+            "model": str(scene_llm.get("model") or SCENE_LLM_MODEL),
+            "fallback_key": str(
+                scene_llm.get("fallback_key") or ""
+            ).strip() or None,
+            "fallback_url": str(
+                scene_llm.get("fallback_url") or SCENE_LLM_FALLBACK_URL
+            ),
+            "fallback_model": str(
+                scene_llm.get("fallback_model") or SCENE_LLM_FALLBACK_MODEL
+            ),
+        }
+
+    env_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not env_key:
+        return None
+    return {
+        "api_key": env_key,
+        "base_url": os.environ.get(
+            "DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1",
+        ).rstrip("/"),
+        "model": os.environ.get("DEEPSEEK_MODEL", "deepseek-chat").strip(),
+        "fallback_key": None,
+        "fallback_url": SCENE_LLM_FALLBACK_URL,
+        "fallback_model": SCENE_LLM_FALLBACK_MODEL,
+    }
+
+
+MAX_VISION_DATA_URL = 16 * 1024 * 1024
+
+
+def _vision_settings(payload):
+    """视觉调用使用与文本 LLM 相同的 Key，但允许独立视觉模型。
+
+    优先复用请求/场景里的 LLM 设置；即使表达层被关闭，只要本地存过
+    Key，也允许识图，避免“关掉台词就连图都看不了”。
+    """
+    settings = _event_llm_settings(payload)
+    if settings and settings.get("api_key"):
+        return settings
+    stored = llm_config_store.load_config()
+    key = str(stored.get("api_key") or "").strip()
+    if not key:
+        return None
+    return {
+        "api_key": key,
+        "base_url": str(
+            stored.get("base_url") or "https://api.deepseek.com/v1"
+        ).rstrip("/"),
+    }
+
+
+def _llm_config_payload():
+    """公开 LLM 配置 + 本地存储信息；永不包含 Key。"""
+    settings = _scene_state.get("llm") or _scene_llm_defaults()
+    public = _scene_public_llm(settings)
+    storage = llm_config_store.public_config(settings)["storage"]
+    return {"config": public, "storage": storage}
+
+
+def _persist_llm_config():
+    """把当前 LLM 设置写入本地配置；返回不含 Key 的存储回执。"""
+    settings = _scene_state.get("llm") or _scene_llm_defaults()
+    try:
+        public = llm_config_store.save_config(settings)
+    except Exception as exc:
+        print(
+            f"[!] 本地 LLM 配置保存失败: {type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        return {"saved": False, "error": str(exc)}
+    return {"saved": True, "storage": public["storage"]}
+
+
+def _restore_llm_config():
+    """启动时恢复本地 LLM 配置；没有有效配置时保持默认关闭。"""
+    try:
+        stored = llm_config_store.load_config()
+    except Exception as exc:
+        print(
+            f"[!] 本地 LLM 配置读取失败: {type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        return None
+    if not llm_config_store.has_settings(stored):
+        return None
+    merged = _scene_llm_settings(stored, _scene_llm_defaults())
+    _scene_state["llm"] = merged
+    print(
+        "  LLM: 本地配置已加载 · enabled=%s · key=%s · model=%s"
+        % (
+            "yes" if merged.get("enabled") else "no",
+            "yes" if merged.get("api_key") else "no",
+            merged.get("model") or SCENE_LLM_MODEL,
+        ),
+        flush=True,
+    )
+    return merged
+
+
+def _is_local_client(handler) -> bool:
+    """写本地配置只允许本机请求，避免局域网客户端覆盖 Key。"""
+    address = getattr(handler, "client_address", ("", 0))
+    host = address[0] if address else ""
+    return host in (
+        "127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1",
+    )
+
+
 def _scene_character_desc(actor):
     custom = load_custom_chars().get(actor.character_id)
     if isinstance(custom, dict):
@@ -1277,6 +1479,129 @@ def _scene_proactive_text(candidate):
     return "在吗？突然想找你聊聊。"
 
 
+def _private_proactive_actor_id() -> str:
+    return str(_state.get("char_id") or "character")
+
+
+def _private_proactive_scheduler(now=None) -> ProactiveScheduler:
+    """取得当前私聊引擎的调度器；角色或引擎变化时自动重建。"""
+    engine = _state.get("engine")
+    if engine is None:
+        raise ValueError("engine is not initialized")
+    actor_id = _private_proactive_actor_id()
+    user_id = _current_user_id()
+    current = _private_proactive_state
+    if (
+        current["scheduler"] is None
+        or current["engine_ref"] is not engine
+        or current["actor_id"] != actor_id
+        or current["user_id"] != user_id
+    ):
+        config = current.get("config") or ProactiveConfig()
+        scheduler = ProactiveScheduler(
+            {actor_id: engine},
+            lambda source_id, target_id: None,
+            config=config,
+            now=now,
+        )
+        current.update({
+            "scheduler": scheduler,
+            "engine_ref": engine,
+            "actor_id": actor_id,
+            "user_id": user_id,
+            "config": config,
+        })
+    return current["scheduler"]
+
+
+def _observe_private_activity(source_id: str = "user", now=None) -> None:
+    """用户发消息时更新私聊调度器的静默计时；失败不影响聊天。"""
+    try:
+        _private_proactive_scheduler(now=now).observe_turn(
+            source_id, now=now,
+        )
+    except Exception:
+        pass
+
+
+def _private_proactive_text(candidate) -> str:
+    """私聊主动开口的短句；按当前情绪决定口吻，不额外 tick。"""
+    state = _state["engine"].state
+    sadness = float(getattr(state, "sadness", 0.0) or 0.0)
+    longing = float(getattr(state, "longing", 0.0) or 0.0)
+    love = float(getattr(state, "love", 0.0) or 0.0)
+    if sadness >= 0.50:
+        return "你还在吗…\n刚刚忽然有点想你"
+    if longing >= 0.05:
+        return "突然有点想你，最近还好吗？"
+    if love >= 0.50:
+        return "今天忽然想和你说说话，你那边还好吗？"
+    if "absence" in set(candidate.reasons):
+        return "好久没听到你的消息了，今天过得怎么样？"
+    return "在吗？突然想找你聊聊。"
+
+
+def _private_proactive(payload):
+    """私聊主动联系：check 只读，send 只更新调度计数并返回台词。
+
+    真正的 QQ 发送由 bridge 完成；这里不会 tick，也不会写记忆 / 人格 /
+    关系。和 `/api/scene/proactive` 使用独立调度器。
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    now = _scene_now(payload)
+    scheduler = _private_proactive_scheduler(now=now)
+    if payload.get("config") is not None:
+        scheduler.set_config(payload["config"])
+        _private_proactive_state["config"] = scheduler.config
+
+    action = str(payload.get("action") or PROACTIVE_ACTION_CHECK).strip()
+    if action not in (PROACTIVE_ACTION_CHECK, PROACTIVE_ACTION_SEND):
+        raise ValueError(f"unknown proactive action: {action!r}")
+    requested = str(payload.get("actor_id") or "").strip() or None
+    actor_id = _private_proactive_actor_id()
+    if requested is not None and requested != actor_id:
+        raise ValueError(f"unknown private actor: {requested!r}")
+
+    chosen = scheduler.choose(now=now)
+    if action == PROACTIVE_ACTION_SEND and requested is not None:
+        chosen = scheduler.assess(requested, now=now)
+        if not chosen.eligible:
+            raise ValueError(
+                f"actor {requested!r} cannot contact now: "
+                f"{chosen.blocked_reason}"
+            )
+
+    result = {
+        "action": action,
+        "now": now,
+        "actor_id": actor_id,
+        "chosen": chosen.to_dict() if chosen is not None else None,
+        "candidates": [
+            item.to_dict() for item in scheduler.evaluate(now=now)
+        ],
+        "proactive": scheduler.snapshot(now=now),
+    }
+    if action == PROACTIVE_ACTION_CHECK:
+        return result
+    if chosen is None:
+        result["sent"] = False
+        result["reason"] = "no_eligible_actor"
+        return result
+
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        text = _private_proactive_text(chosen)
+    receipt = scheduler.mark_contact(chosen, now=now)
+    result.update({
+        "sent": True,
+        "text": text,
+        "candidate": chosen.to_dict(),
+        "receipt": receipt,
+        "snapshot": scheduler.snapshot(now=now),
+    })
+    return result
+
+
 def _scene_proactive(payload):
     """检查主动联系意愿；可选地让一个角色发出一条真实场景回合。"""
     payload = payload if isinstance(payload, dict) else {}
@@ -1487,6 +1812,9 @@ CONTAGION_HTML_PATH = os.path.join(
 SCENE_HTML_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "scene.html",
 )
+MEMORY_HTML_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "memory.html",
+)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -1530,6 +1858,47 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 hist.pop(0)
             self._send_json(data)
 
+        elif path == "/api/memory":
+            if not _is_local_client(self):
+                self._send_json({"error": "local access only"}, 403)
+                return
+            try:
+                with _lock:
+                    service = _get_memory_service()
+                    if service is None:
+                        raise ValueError(
+                            _state.get("memory_last_error")
+                            or "memory service unavailable",
+                        )
+                    data = service.audit(
+                        _current_memory_id(), _current_user_id(),
+                    )
+                    data.update({
+                        "character_id": _current_memory_id(),
+                        "user_id": _current_user_id(),
+                        "stats": _relationship_memory_stats(),
+                    })
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json(data)
+
+        elif path == "/api/proactive/state":
+            if not _is_local_client(self):
+                self._send_json({"error": "local access only"}, 403)
+                return
+            try:
+                with _lock:
+                    scheduler = _private_proactive_scheduler()
+                    data = {
+                        "actor_id": _private_proactive_actor_id(),
+                        "proactive": scheduler.snapshot(),
+                    }
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json(data)
+
         elif path == "/api/history":
             count = int(qs.get("n", [120])[0])
             with _lock:
@@ -1542,6 +1911,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "character_id": _state["char_id"],
                 "has_appraise_fn": _state["appraise_fn"] is not None,
             })
+
+        elif path == "/api/llm/config":
+            if not _is_local_client(self):
+                self._send_json(
+                    {"error": "local access only"}, 403,
+                )
+                return
+            with _scene_lock:
+                self._send_json(_llm_config_payload())
 
         elif path == "/api/tts":
             text = qs.get("text", [""])[0]
@@ -1626,6 +2004,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 self.send_error(404, "scene HTML not found")
 
+        elif path == "/memory" or path == "/memory.html":
+            try:
+                with open(MEMORY_HTML_PATH, "r", encoding="utf-8") as f:
+                    html = f.read()
+                body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except FileNotFoundError:
+                self.send_error(404, "memory HTML not found")
+
         elif path == "/" or path == "/index.html":
             try:
                 with open(HTML_PATH, "r", encoding="utf-8") as f:
@@ -1653,6 +2044,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _do_POST_impl(self):
         path = urlparse(self.path).path
 
+        if path == "/api/llm/config":
+            if not _is_local_client(self):
+                self._send_json({"error": "local access only"}, 403)
+                return
+            content_length = int(
+                self.headers.get("Content-Length", 0) or 0,
+            )
+            raw_body = self.rfile.read(content_length).decode(
+                "utf-8", errors="replace",
+            ) if content_length else ""
+            try:
+                payload = json.loads(raw_body) if raw_body else {}
+            except json.JSONDecodeError:
+                self._send_json({"error": "invalid json"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json(
+                    {"error": "payload must be an object"}, 400,
+                )
+                return
+            raw_config = payload.get("config")
+            if not isinstance(raw_config, dict):
+                raw_config = payload
+            with _scene_lock:
+                _scene_state["llm"] = _scene_llm_settings(
+                    raw_config, _scene_state.get("llm"),
+                )
+                public = _scene_public_llm(_scene_state["llm"])
+                receipt = _persist_llm_config()
+            response = {
+                "config": public,
+                "saved": bool(receipt.get("saved")),
+            }
+            if receipt.get("storage"):
+                response["storage"] = receipt["storage"]
+            if receipt.get("error"):
+                response["error"] = receipt["error"]
+            self._send_json(response)
+            return
+
         if path.startswith("/api/scene/"):
             content_length = int(self.headers.get("Content-Length", 0) or 0)
             raw_body = self.rfile.read(content_length).decode(
@@ -1675,13 +2106,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             key: value for key, value in payload.items()
                             if key != "reset_relationships"
                         }
+                    llm_provided = (
+                        isinstance(config, dict) and "llm" in config
+                    )
                     with _scene_lock:
-                        self._send_json(_scene_reset(
+                        result = _scene_reset(
                             config,
                             reset_relationships=bool(
                                 payload.get("reset_relationships", False)
                             ),
-                        ))
+                        )
+                    if llm_provided:
+                        if _is_local_client(self):
+                            result["llm_storage"] = _persist_llm_config()
+                        else:
+                            result["llm_storage"] = {
+                                "saved": False,
+                                "error": "local access only",
+                            }
+                    self._send_json(result)
                     return
 
                 if path == "/api/scene/turn":
@@ -1697,6 +2140,79 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
             except (TypeError, ValueError, KeyError) as exc:
                 self._send_json({"error": str(exc)}, 400)
+            return
+
+        if path == "/api/vision":
+            if not _is_local_client(self):
+                self._send_json(
+                    {"ok": False, "error": "local access only"}, 403,
+                )
+                return
+            content_length = int(self.headers.get("Content-Length", 0) or 0)
+            raw_body = self.rfile.read(content_length).decode(
+                "utf-8", errors="replace",
+            ) if content_length else ""
+            try:
+                payload = json.loads(raw_body) if raw_body else {}
+            except json.JSONDecodeError:
+                self._send_json({"ok": False, "error": "invalid json"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json(
+                    {"ok": False, "error": "payload must be an object"}, 400,
+                )
+                return
+
+            image = str(payload.get("image") or "").strip()
+            if not image.startswith("data:image/"):
+                self._send_json(
+                    {"ok": False, "error": "image must be a data URL"}, 400,
+                )
+                return
+            if len(image) > MAX_VISION_DATA_URL:
+                self._send_json(
+                    {"ok": False, "error": "image too large"}, 413,
+                )
+                return
+
+            settings = _vision_settings(payload)
+            if not settings:
+                self._send_json({"ok": False, "error": "no_api_key"})
+                return
+
+            prompt = str(payload.get("prompt") or "").strip() or (
+                "描述这张图片：主体、画面文字、整体气氛；"
+                "如果是表情包，说明它表达的情绪或梗。"
+                "只描述可见内容，不要猜人物身份。用中文，80 字以内。"
+            )
+            model = str(
+                payload.get("vision_model")
+                or payload.get("model")
+                or os.environ.get("DEEPSEEK_VISION_MODEL", "")
+                or DEFAULT_VISION_MODEL
+            ).strip()
+            try:
+                description, backend = call_vision(
+                    image,
+                    prompt=prompt,
+                    api_key=settings.get("api_key"),
+                    base_url=settings.get(
+                        "base_url", "https://api.deepseek.com/v1",
+                    ),
+                    model=model,
+                )
+            except Exception:
+                description, backend = None, None
+
+            if not description:
+                self._send_json({"ok": False, "error": "vision_failed"})
+                return
+            self._send_json({
+                "ok": True,
+                "description": description[:1200],
+                "model": model,
+                "backend": backend,
+            })
             return
 
         if path.startswith("/api/contagion/"):
@@ -1744,6 +2260,88 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, 400)
             return
 
+        if path == "/api/memory/forget":
+            if not _is_local_client(self):
+                self._send_json(
+                    {"ok": False, "error": "local access only"}, 403,
+                )
+                return
+            content_length = int(self.headers.get("Content-Length", 0) or 0)
+            raw_body = self.rfile.read(content_length).decode(
+                "utf-8", errors="replace",
+            ) if content_length else ""
+            try:
+                payload = json.loads(raw_body) if raw_body else {}
+            except json.JSONDecodeError:
+                self._send_json({"ok": False, "error": "invalid json"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json(
+                    {"ok": False, "error": "payload must be an object"}, 400,
+                )
+                return
+            kind = str(payload.get("kind") or "").strip().lower()
+            try:
+                record_id = int(payload.get("id"))
+            except (TypeError, ValueError):
+                self._send_json(
+                    {"ok": False, "error": "id must be an integer"}, 400,
+                )
+                return
+            try:
+                with _lock:
+                    service = _get_memory_service()
+                    if service is None:
+                        raise ValueError(
+                            _state.get("memory_last_error")
+                            or "memory service unavailable",
+                        )
+                    removed = service.forget(
+                        kind, record_id,
+                        _current_memory_id(), _current_user_id(),
+                    )
+                    data = service.audit(
+                        _current_memory_id(), _current_user_id(),
+                    )
+                    data.update({
+                        "character_id": _current_memory_id(),
+                        "user_id": _current_user_id(),
+                        "stats": _relationship_memory_stats(),
+                    })
+            except (ValueError, KeyError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            data["ok"] = True
+            data["removed"] = bool(removed)
+            self._send_json(data)
+            return
+
+        if path == "/api/proactive":
+            if not _is_local_client(self):
+                self._send_json({"error": "local access only"}, 403)
+                return
+            content_length = int(self.headers.get("Content-Length", 0) or 0)
+            raw_body = self.rfile.read(content_length).decode(
+                "utf-8", errors="replace",
+            ) if content_length else ""
+            try:
+                payload = json.loads(raw_body) if raw_body else {}
+            except json.JSONDecodeError:
+                self._send_json({"error": "invalid json"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "payload must be an object"}, 400)
+                return
+            try:
+                with _lock:
+                    result = _private_proactive(payload)
+            except (ValueError, KeyError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            result["ok"] = True
+            self._send_json(result)
+            return
+
         if path == "/api/event":
             content_length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_length).decode("utf-8", errors="replace")
@@ -1758,51 +2356,42 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
 
             with _lock:
+                _observe_private_activity("user")
                 engine = _state["engine"]
                 appraise_fn = _state["appraise_fn"]
-                # 优先用角色专属 appraise，失败回退到通用分类
-                appraisal = classify_generic(event_text)
-                if appraise_fn:
-                    try:
-                        appraisal = appraise_fn(event_text)
-                    except Exception:
-                        pass  # 角色不识别这个事件，用通用分类
+                # 角色 trigger 命中则用它；未命中时用 JEV 解析自然语言。
+                appraisal = event_appraisal(event_text, appraise_fn)
 
                 # 低信任+亲密称呼 → 越界，触发生理厌恶+氛围紧绷
-                boundary = False
-                if engine.state.trust < 0.5:
-                    intimate = ["老公","老婆","亲爱的","宝贝","我爱你","喜欢你","娶","嫁","吻","抱"]
-                    if any(w in event_text for w in intimate):
-                        boundary = True
+                boundary = _private_intimacy_boundary(event_text, engine.state.trust)
 
                 # L4：所有持久记忆只走关系域存储，按角色 × 用户隔离。
                 # 本地模板路径手动应用先验并记录；LLM 路径交给 respond_llm。
                 memory_service = _get_memory_service()
                 memory_prior = _memory_appraisal_prior()
 
-                # 自定义角色自动走 LLM，否则看前端是否传了 api_key
-                api_key = payload.get("api_key", "").strip()
+                # 自定义角色自动走 LLM；否则优先用请求里的 key，没有就复用
+                # /scene 已配置的服务端 LLM。密钥始终只存在服务端内存。
+                api_key = str(payload.get("api_key") or "").strip()
                 is_custom = _state["char_id"] == "custom"
                 if is_custom and not api_key:
                     api_key = _state.get("custom_api_key", "")
-                if api_key:
+                    if api_key:
+                        payload = {**payload, "api_key": api_key}
+                llm_settings = _event_llm_settings(payload)
+
+                if llm_settings:
                     char_desc = _state.get("custom_desc", "") or "A person with complex emotions."
                     char_name = _state["char_name"]
-                    # 不猜 key 类型——Kimi 和 DeepSeek 都试，哪个通用哪个
                     local = respond_llm(engine, event_text,
                         appraisal=appraisal,
                         character_id=_state["char_id"],
                         character_name=char_name,
                         character_desc=char_desc,
-                        api_key=api_key,
-                        base_url="https://api.moonshot.cn/v1",
-                        model="moonshot-v1-8k",
-                        fallback_key=api_key,
-                        fallback_url="https://api.deepseek.com/v1",
-                        fallback_model="deepseek-chat",
                         relationship_memory=memory_service,
                         user_id=_current_user_id(),
-                        boundary_violation=boundary)
+                        boundary_violation=boundary,
+                        **llm_settings)
                 else:
                     local = respond(
                         engine, event_text,
@@ -2108,6 +2697,7 @@ def main():
     _state["memory_db_path"] = args.memory_db
     _scene_state["db_path"] = args.social_db
     _state["custom_desc"] = _BUILTIN_DESCS.get(char_id, "")
+    stored_llm = _restore_llm_config()
 
     # 提前建库，把配置错误暴露在启动日志里；失败时仍可本地运行。
     memory_service = _get_memory_service()
@@ -2124,6 +2714,10 @@ def main():
     print(f"  存档: {'关闭' if _no_save else SAVE_PATH}")
     print(f"  记忆: {_state['memory_db_path']} · {_current_memory_id()} × {_current_user_id()}")
     print(f"  社交: {_scene_state['db_path']} · http://localhost:{port}/scene")
+    print(
+        f"  API 配置: {llm_config_store.config_path()} · "
+        f"{'已加载' if stored_llm else '未配置'}"
+    )
     if memory_service is None:
         print(f"  [!] 关系域记忆不可用: {_state.get('memory_last_error', 'unknown')}")
     print("  Ctrl+C 停止\n")

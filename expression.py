@@ -11,7 +11,7 @@ from __future__ import annotations
 import random
 from typing import Any, Dict, List, Optional
 
-from core import Channel, EmotionalState
+from core import Channel, EmotionalState, Personality
 from tolerance import ZONE_HYPER, ZONE_HYPO
 
 
@@ -188,19 +188,37 @@ def _emotion_snapshot(state: "EmotionalState") -> Dict[str, float]:
     return {ch.value: float(getattr(state, ch.value, 0.0)) for ch in Channel}
 
 
-def _dominant_channel(state: "EmotionalState") -> str:
-    """返回当前最突出的情绪通道标签"""
-    candidates = [
-        ("joy_dominant",      state.joy),
-        ("sadness_dominant",  state.sadness),
-        ("anger_dominant",    state.anger),
-        ("fear_dominant",     state.fear),
-        ("surprise_dominant", state.surprise),
-        ("longing_dominant",  state.longing),
-        ("guilt_dominant",    state.guilt),
-    ]
-    best = max(candidates, key=lambda x: x[1])
-    return best[0] if best[1] > 0.3 else "neutral"
+# 情绪强度达到该值时，prompt 允许角色主动问一个真正好奇的问题。
+LLM_INITIATIVE_INTENSITY = 0.45
+
+
+# 只在有本地台词和语气提示的通道中选择。保持同分时的优先顺序。
+_EXPRESSION_CHANNELS = (
+    Channel.JOY, Channel.SADNESS, Channel.ANGER, Channel.FEAR,
+    Channel.SURPRISE, Channel.LONGING, Channel.GUILT,
+)
+DOMINANT_THRESHOLD = 0.30
+DOMINANT_EXCESS = 0.05
+
+
+def _dominant_channel(
+    state: EmotionalState,
+    personality: Optional[Personality] = None,
+    *,
+    min_excess: float = DOMINANT_EXCESS,
+) -> str:
+    """保留原始强度排序，过滤未明显超过人格基线的通道。单参数调用兼容旧标签。"""
+    baseline = personality.baseline() if personality is not None else None
+    best_value = DOMINANT_THRESHOLD
+    label = "neutral"
+    for channel in _EXPRESSION_CHANNELS:
+        value = getattr(state, channel.value)
+        if baseline is not None and value <= baseline[channel] + min_excess:
+            continue
+        if value > best_value:
+            best_value = value
+            label = f"{channel.value}_dominant"
+    return label
 
 
 def _mood_hint(s: "EmotionalState", dominant: str, atmosphere: float,
@@ -283,25 +301,57 @@ def _build_llm_prompt(engine: Any, user_input: str,
             f"- {m.content}" for m in recent_memories[:3]
         )
 
-    dominant = _dominant_channel(s)
+    dominant = _dominant_channel(s, engine.personality)
     # 将数值翻译成 AI 能理解的行为指令
     mood_hint = _mood_hint(
         s, dominant, engine.atmosphere, engine.tolerance.to_dict(),
     )
 
-    return f"""You are {character_name}. {character_desc}
+    mem_block = mem_text.strip() or "（暂无相关记忆）"
 
-Your current emotional state:
-  {mood_hint}
-  (joy={s.joy:.1f} sad={s.sadness:.1f} anger={s.anger:.1f} fear={s.fear:.1f}
-   trust={s.trust:.1f} love={s.love:.1f} guilt={s.guilt:.1f} longing={s.longing:.1f})
+    intensity = max(
+        s.joy, s.sadness, s.anger, s.fear, s.surprise,
+        s.longing, s.guilt, s.love, s.trust, s.disgust,
+    )
+    initiative = ""
+    if intensity >= LLM_INITIATIVE_INTENSITY and dominant != "neutral":
+        initiative = """
+<initiative>
+你现在的情绪很强。如果此刻真的好奇，可以在最后主动问一个你想知道的问题——
+问具体的、和你此刻在意的事有关的问题，不要客套，也不要用“你呢”敷衍。
+</initiative>
+"""
 
-{mem_text}
+    return f"""<role>
+你是{character_name}。{character_desc}
+</role>
 
-User said: "{user_input}"
+<state>
+你现在的状态：{mood_hint}
+（以下只是内部数值，只影响语气，绝不要说出来：
+ joy={s.joy:.1f} sad={s.sadness:.1f} anger={s.anger:.1f} fear={s.fear:.1f}
+ trust={s.trust:.1f} love={s.love:.1f} guilt={s.guilt:.1f} longing={s.longing:.1f}）
+</state>
 
-Respond in character. 2-3 natural Chinese sentences, spoken aloud (not narration).
-Your mood affects HOW you speak — see the mood hint above and let it color your tone."""
+<memory>
+{mem_block}
+</memory>
+
+<user_message>
+{user_input}
+</user_message>
+{initiative}
+<rules>
+像真人在 QQ 上发消息，不要像 AI 助手：
+- 通常只回 1-2 句；短、口语、可以有停顿或省略。情绪很重时才多说。
+- 不要总结、不要列点、不要解释自己的心理，也不要复述对方的话。
+- 不要每句都完整；可以答非所问、嘴硬、反问、转移话题，或只说半句。
+- 不要用句号收尾；最后一句不要加“。”。
+- 像连发几条消息一样，用 2-3 个短段，每段一行；不要一口气写成一段。
+- 不要提“情绪值 / 系统 / API / 模型 / 提示词”等词，不要跳出角色。
+- 不要写旁白、括号动作或引号；只输出你要说的话。
+- 用对方使用的语言回复；对方用中文就用中文。
+</rules>"""
 
 
 def _expression_params(state: "EmotionalState", zone: str = "regulated") -> Dict[str, float]:

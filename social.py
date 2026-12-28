@@ -34,6 +34,7 @@ from contagion import (
     DirectionalRelationship,
     directional_relationship_strength,
 )
+from expression import _dominant_channel
 from proactive import ProactiveConfig, ProactiveScheduler
 
 SOCIAL_SCHEMA_VERSION = 1
@@ -366,7 +367,6 @@ class FriendScene:
             raise ValueError("world_id must be a non-empty string")
         self.world_id = world_id
         self._owns_store = store is None
-        self.store = store or PeerRelationshipStore(":memory:")
         self.actors: Dict[str, SceneActor] = {}
         for actor in actors:
             if not isinstance(actor, SceneActor):
@@ -389,6 +389,8 @@ class FriendScene:
         self.engines = {
             actor_id: actor.engine for actor_id, actor in self.actors.items()
         }
+        # 参数、角色和资源隔离通过校验后再打开数据库，避免构造失败时泄漏连接。
+        self.store = store if store is not None else PeerRelationshipStore(":memory:")
         self.relationships = self.store.all(world_id)
         self.turn = 0
         self.last_turn: Dict[str, Any] = {}
@@ -686,10 +688,10 @@ class FriendScene:
             state = actor.engine.state
             raw = state.to_dict()
             felt = state.felt_all()
-            dominant = (
-                max(felt, key=lambda key: (felt[key], key))
-                if felt else "neutral"
-            )
+            # 快照和本轮台词共用主导情绪，快照仍使用不带后缀的通道名。
+            dominant = _dominant_channel(
+                state, getattr(actor.engine, "personality", None),
+            ).removesuffix("_dominant")
             actors[actor_id] = {
                 "actor_id": actor_id,
                 "name": actor.name,

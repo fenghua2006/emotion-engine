@@ -248,7 +248,7 @@ class ToleranceState:
         else:
             self.meta_load_bias = 0.0
 
-        # 包络式负荷：当前事件立即抬高负荷；没有新事件时按 4h 半衰期回落。
+        # 包络式负荷：当前事件立即抬高负荷；无新负荷时指数回落，recovery_hours 是时间常数。
         # 不是把上一帧 load 直接丢掉，也不是无限累加。
         elapsed = max(0.0, _finite(elapsed_hours, 0.0))
         recovery = math.exp(-elapsed / max(0.1, self.config.recovery_hours))

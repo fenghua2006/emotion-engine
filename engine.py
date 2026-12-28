@@ -217,7 +217,7 @@ class EmotionEngine:
     scars:       "SensitizationStore"
     events_today:       int = 0
     positive_events:    int = 0
-    _last_saga:         float = field(default_factory=time.time)
+    _last_saga:         Optional[float] = None  # 首次结算时对齐引擎时钟
     atmosphere:         float = -0.3  # -1 放松 ~ +1 紧绷。初始偏轻松。
     _recent_shocks:     List[float] = field(default_factory=list)  # 最近 N 个事件的 shock 强度
     tolerance:          ToleranceState = field(default_factory=ToleranceState)
@@ -342,9 +342,7 @@ class EmotionEngine:
             weeks = excess / 7.0
             self.state.trust *= OFFLINE_TRUST_DECAY_RATE ** weeks
 
-        # 记忆固化：离线期间 pending 全部完成
-        self.memory.consolidate(now=now)
-        self.memory.decay_short_term()
+        self._settle_memory(now)
 
         self.state._last_update = now
 
@@ -820,16 +818,22 @@ class EmotionEngine:
                 )
                 self.memory.store(mem)
 
-        # 30分钟固化窗口检查
-        self.memory.consolidate()
-        # 短期记忆清理
-        self.memory.decay_short_term()
+        self._settle_memory(ctx.now)
+
+    def _settle_memory(self, now: float) -> None:
+        """在线与离线共用同一时钟，避免历史回放受机器当前时间影响。"""
+        self.memory.consolidate(now=now)
+        self.memory.decay_short_term(now=now)
 
         # Step 7: Saga 效应（每累计 24h 应用一次长期记忆基线拉力）
-        saga_elapsed = (ctx.now - self._last_saga) / 3600.0  # 小时
-        if saga_elapsed > 24 and (self.memory.flash or self.memory.long_term):
+        if self._last_saga is None:
+            self._last_saga = min(self.state._last_update, now)
+        if now - self._last_saga < 86400:
+            return
+        stats = self.memory.stats()
+        if stats["flash_count"] or stats["long_term_count"]:
             baseline = self.personality.baseline()
-            pull = self.memory.saga_pull(baseline)
+            pull = self.memory.saga_pull(baseline, now=now)
             for ch_name, offset in pull.items():
                 if abs(offset) > 0.001:
                     ch_enum = Channel(ch_name)
@@ -838,7 +842,7 @@ class EmotionEngine:
                         # Saga 拉力轻柔——每次最多移动 0.02
                         clamped = max(-0.02, min(0.02, offset))
                         setattr(self.state, ch_name, current + clamped)
-            self._last_saga = ctx.now
+            self._last_saga = now
 
     def _step_meta_and_tolerance(self, ctx: _TickContext) -> None:
         """Step 8: meta 预计算 → 耐受窗刷新 → trace 收尾。"""
@@ -1138,7 +1142,8 @@ def save_snapshot(engine: "EmotionEngine", path: str = DB_PATH,
             "atmosphere": engine.atmosphere,
             "events_today": engine.events_today,
             "positive_events": engine.positive_events,
-            "last_saga": engine._last_saga,
+            "last_saga": (engine._last_saga if engine._last_saga is not None
+                          else min(engine.state._last_update, saved_at)),
             "recent_shocks": list(engine._recent_shocks),
             "legacy_interactions": engine.legacy_interactions,
             "legacy_slow_channels": engine.legacy_slow_channels,
@@ -1292,9 +1297,9 @@ class MemoryStoreDB:
             self.db.commit()
         self._pending = survived
 
-    def decay_short_term(self):
-        cutoff = time.time() - 7 * 86400
-        self.db.execute("DELETE FROM memories WHERE tier='short_term' AND timestamp < ?", (cutoff,))
+    def decay_short_term(self, now: Optional[float] = None):
+        cutoff = (time.time() if now is None else now) - 7 * 86400
+        self.db.execute("DELETE FROM memories WHERE tier='short_term' AND timestamp <= ?", (cutoff,))
         self.db.commit()
 
     def recall(self, current_state: "EmotionalState", shock_count: int,
@@ -1334,7 +1339,9 @@ class MemoryStoreDB:
         self.db.commit()
         return result
 
-    def saga_pull(self, baseline: Dict[Channel, float]) -> Dict[str, float]:
+    def saga_pull(self, baseline: Dict[Channel, float],
+                  now: Optional[float] = None) -> Dict[str, float]:
+        now = time.time() if now is None else now
         pull = {ch.value: 0.0 for ch in Channel}
         total_weight = 0.0
         rows = self.db.execute(
@@ -1342,7 +1349,7 @@ class MemoryStoreDB:
         ).fetchall()
         for snap_json, ts in rows:
             snap = json.loads(snap_json)
-            age = (time.time() - ts) / 86400.0
+            age = (now - ts) / 86400.0
             weight = 1.0 * (0.977 ** age)
             total_weight += weight
             for ch_name, val in snap.items():
@@ -1392,8 +1399,8 @@ class MemoryItem:
     tier:         str = "short_term"      # flash / long_term / short_term
     access_count: int = 0                 # 被召回的次数
 
-    def age_days(self) -> float:
-        return (time.time() - self.timestamp) / 86400.0
+    def age_days(self, now: Optional[float] = None) -> float:
+        return ((time.time() if now is None else now) - self.timestamp) / 86400.0
 
 
 class MemoryStore:
@@ -1454,9 +1461,9 @@ class MemoryStore:
 
         self._pending = survived
 
-    def decay_short_term(self):
+    def decay_short_term(self, now: Optional[float] = None):
         """短期记忆 7 天后清除。"""
-        cutoff = time.time() - 7 * 86400
+        cutoff = (time.time() if now is None else now) - 7 * 86400
         self.short_term = [m for m in self.short_term if m.timestamp > cutoff]
 
     # ── 检索（Arousal 标记召回，非情绪一致性）──
@@ -1503,17 +1510,19 @@ class MemoryStore:
 
     # ── Saga 效应（旧记忆持续拉基线）──
 
-    def saga_pull(self, baseline: Dict[Channel, float]) -> Dict[str, float]:
+    def saga_pull(self, baseline: Dict[Channel, float],
+                  now: Optional[float] = None) -> Dict[str, float]:
         """
         长期记忆（flash + long_term）对基线的累积偏移。
         旧记忆衰减慢，新记忆拉力强。
         年龄 > 90 天的记忆拉力衰减到 < 10%。
         """
+        now = time.time() if now is None else now
         pull = {ch.value: 0.0 for ch in Channel}
         total_weight = 0.0
 
         for mem in self.flash + self.long_term:
-            age = mem.age_days()
+            age = mem.age_days(now)
             # 半衰期 30 天的权重衰减
             weight = 1.0 * (0.977 ** age)  # 30天→0.5, 90天→0.12
             total_weight += weight
@@ -1674,6 +1683,7 @@ def respond_llm(engine: "EmotionEngine", user_input: str,
         fallback_key=fallback_key,
         fallback_url=fallback_url,
         fallback_model=fallback_model,
+        temperature=0.85,
     )
     if llm_backend:
         local["_llm_backend"] = llm_backend
@@ -1730,7 +1740,7 @@ def respond(engine: "EmotionEngine", event_type: str,
     s = result["state"]
     atmos = result.get("atmosphere", 0)
 
-    dom = _dominant_channel(engine.state)
+    dom = _dominant_channel(engine.state, engine.personality)
     tolerance = result.get("tolerance", {})
     zone = tolerance.get("zone", "regulated")
 

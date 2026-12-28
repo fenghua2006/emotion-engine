@@ -440,15 +440,15 @@
           <div class="grid-2">
             <label class="check-row">
               <input id="llm-clear-key" type="checkbox">
-              清除已保存主 Key
+              清除本地已保存主 Key
             </label>
             <label class="check-row">
               <input id="llm-clear-fallback-key" type="checkbox">
-              清除 Fallback Key
+              清除本地 Fallback Key
             </label>
           </div>
           <div class="hint" id="llm-key-state">
-            Key 只保存在服务端内存，不写入场景快照或响应。
+            Key 加密保存在本地配置，重启后自动恢复；不写入场景快照或响应。
           </div>
         </div>
         <label class="check-row">
@@ -834,7 +834,7 @@
     $("llm-key-state").textContent =
       `主 Key ${llm.has_api_key ? "已保存" : "未保存"} · ` +
       `Fallback ${llm.has_fallback_key ? "已保存" : "未保存"} · ` +
-      "仅保存在服务端内存";
+      "加密保存在本地配置";
   }
 
   function fillConfig(config) {

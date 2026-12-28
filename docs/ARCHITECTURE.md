@@ -77,7 +77,12 @@ python scripts/generate_l5_tolerance_golden.py --legacy --check
 - `_select_local_utterance()`：按 zone 优先选台词
 - `_emotion_snapshot()` / `_dominant_channel()`
 - `_mood_hint()`：情绪数值 → LLM 口吻指令
-- `_build_llm_prompt()`：prompt 组装
+- `_build_llm_prompt()`：prompt 组装。用 `<role>` / `<state>` / `<memory>` /
+  `<user_message>` / `<rules>` 标签包分区，规则要求口语化、通常 1–2 句、
+  不复述对方、不解释心理、不提系统词、不用“。”收尾，并输出 2–3 个短段，
+  避免 AI 助手腔。主导情绪非 neutral 且最大通道强度 ≥
+  `LLM_INITIATIVE_INTENSITY`（0.45）时，额外插入 `<initiative>`，允许角色
+  主动问一个具体的好奇问题
 - `_expression_params()`：Live2D 参数映射
 
 `engine.py` 仍 re-export 这些名字，旧 `from engine import _build_llm_prompt` 不会断。
@@ -87,6 +92,13 @@ python scripts/generate_l5_tolerance_golden.py --legacy --check
 1. 按主 API → fallback API 顺序尝试；
 2. 返回 `(文本, backend 标签)`；
 3. 全部失败时返回 `(None, None)`，由 `respond_llm()` 回退到本地模板。
+
+`call_vision()` 是独立的视觉入口：接收 `data:image/...;base64,...`，
+按 OpenAI 兼容的 `image_url` 内容块调用 `deepseek-flash`，返回中文描述。
+它不复用 `call_llm()` 的 fallback（Kimi 没有同等的视觉能力），失败时
+由 bridge 退回 `[图片]` / `[表情包]`。QQ 图片由 bridge 读取并转 data URL，
+通过本地 `POST /api/vision` 调用；图片描述只作为文本进入情绪引擎，
+不改变 `tick()`，也不直接写入记忆或人格。
 
 `respond_llm()` 仍保留记忆召回、prompt 构建、turn 写入等编排职责。网络调用不要重新塞回 `engine.py`。
 
@@ -182,6 +194,10 @@ python scripts/generate_l5_tolerance_golden.py --legacy --check
   `proactive`；调度状态不持久化，关系仍持久化；
 - 发送由 `/api/scene/proactive` 触发：生成模板台词后走一次普通
   `_scene_turn`，最后 `mark_contact`，因此不重复 tick；
+- 私聊侧另有 dashboard 内的独立调度器：`/api/proactive` 使用单角色
+  `engine.state` 与当前用户 id，`check` 纯读，`send` 只返回短句并
+  `mark_contact`；不进入 `tick()`、不写记忆 / 人格 / 关系；QQ bridge 用
+  单线程队列定时轮询，最后 `send_private` 发到指定 QQ；
 - 不新增 `tick()` 阶段、result / trace 键或 golden；
 - 详细契约、API 与限制：[`L8_5_PROACTIVE_CONTACT.md`](L8_5_PROACTIVE_CONTACT.md)。
 

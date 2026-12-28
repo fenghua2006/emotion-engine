@@ -48,7 +48,7 @@ print(jev.cache_stats())
 
 ## 3. 规则评分
 
-线索组分 13 类：positive / negative / insult / praise / unexpected / routine /
+线索组分 14 类：positive / negative / insult / praise / unexpected / routine /
 self_agency / helpless / other_agency / apology / rejection / intimacy /
 commitment / question。
 
@@ -62,11 +62,13 @@ commitment / question。
 - **other_agency**：`你让我/都怪你/老板/公司` 提高；自我归因降低。
 - **social_evaluation**：praise / apology / positive 提高；insult / rejection / negative 降低。
 
-低置信度阈值默认 `0.45`。没有命中任何线索时返回中性 `Appraisal`，
-`confidence=0.15`，`source="fallback"`。
+低置信度阈值默认 `0.45`。无匹配时返回 `Appraisal()`，相关度为零，
+`confidence=0.15`，`source="fallback"`。空白输入的置信度为零。
+仪表盘保留角色触发词的优先级，JEV 正常返回的中性结果也会被采纳。
 
-中文按子串匹配，英文按词边界匹配；`不/没/别/not/don't` 会跳过被否定的线索。
-这是 v0 的轻量规则，不处理反讽、长距离指代和复杂否定。
+JEV 与 Noul 共用 `text_cues.py`。中文按子串匹配，英文忽略大小写并检查词边界。
+规则只处理紧邻词条的常见否定，如“不会离开”保留承诺，“不是废物”跳过侮辱。
+缓存键和可选 LLM 输入保留原有大小写。反讽、长距离指代和复杂否定仍需独立评测。
 
 ## 4. LLM 补充（可选）
 
@@ -157,7 +159,7 @@ local = respond_llm(engine, text, auto_boundary=True, boundary_violation=False)
 test_l6_jev.py                22 tests
 test_l6_integration.py        15 tests（Noul + respond 集成）
 test_l6_mcp.py                16 tests（含 stdio）
-全量                          523 tests OK（含可选场景 LLM 表达）
+全量                          601 tests OK（含可选场景 LLM 表达、本地配置存储、记忆纠错与情景卡）
 ruff check .                  All checks passed
 L1/L2/L5 六套 golden          无 diff
 ```

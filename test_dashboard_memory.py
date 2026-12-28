@@ -152,6 +152,18 @@ class DashboardMemoryTests(unittest.TestCase):
         self.assertEqual(state["memory"]["relationship"]["cards"], 0)
         self.assertEqual(state["memory"]["flash"], 0)
 
+    def test_label_and_active_scars_survive_state_serialization(self):
+        self.engine.state.joy = 0.35
+        self.assertEqual(server.build_state_response()["dominant"], "neutral")
+        self.assertEqual(server._contagion_snapshot(self.engine)["dominant"], "neutral")
+        self.engine.state.fear = 0.34
+        for n in range(3):
+            self.engine.scars.register("social_hurt", n)
+        state = server.build_state_response()
+        self.assertEqual(state["dominant"], "fear_dominant")
+        self.assertEqual(state["dominant_value"], 0.34)
+        self.assertEqual(state["scars"], [{"tag": "social_hurt", "count": 3, "shift": 0.08}])
+
     def test_local_event_path_writes_relationship_memory(self):
         # 在测试主线程里处理请求，确保 SQLite 连接与请求在同一线程；
         # 客户端线程只负责发起 HTTP，不碰存储。
@@ -199,6 +211,36 @@ class DashboardMemoryTests(unittest.TestCase):
         self.assertNotIn("心海", furina_context)
         self.assertIn("心海", kokomi_context)
         self.assertNotIn("小枫", kokomi_context)
+
+
+class EventAppraisalTests(unittest.TestCase):
+    def test_unmatched_or_negated_text_stays_neutral(self):
+        for text in ("稍等一下", "我不讨厌你", "你不是废物"):
+            self.assertEqual(server.event_appraisal(text), Appraisal(), text)
+
+    def test_private_intimacy_excludes_negation_and_apologies(self):
+        for text in ("我不太喜欢你", "别抱我", "抱歉", "我在抱怨"):
+            self.assertFalse(server._private_intimacy_boundary(text, 0.2), text)
+        self.assertTrue(server._private_intimacy_boundary("抱歉，我喜欢你", 0.2))
+        self.assertFalse(server._private_intimacy_boundary("我喜欢你", 0.5))
+
+    def test_unknown_character_trigger_falls_back_to_jev(self):
+        zero = Appraisal()
+        parsed = server.event_appraisal(
+            "我今天被最好的朋友背叛了，特别难过", lambda _text: zero,
+        )
+        self.assertTrue(server._appraisal_has_signal(parsed))
+        self.assertLess(parsed.goal_conduciveness, 0)
+
+    def test_character_trigger_still_wins_when_it_has_signal(self):
+        specific = Appraisal(
+            goal_relevance=0.9, goal_conduciveness=-0.8,
+            expectedness=0.1, other_agency=0.9,
+        )
+        parsed = server.event_appraisal(
+            "被质疑/审判", lambda _text: specific,
+        )
+        self.assertEqual(parsed, specific)
 
 
 if __name__ == "__main__":

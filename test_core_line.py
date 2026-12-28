@@ -298,6 +298,16 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIn("_state", local)
         self.assertEqual(set(local["_state"]), {ch.value for ch in Channel})
 
+    def test_prompt_invites_question_only_at_high_intensity(self):
+        engine = make_engine()
+        engine.state.joy = 0.8
+        hot = _build_llm_prompt(engine, "今天真好", "Furina", "测试角色", [])
+        self.assertIn("主动问一个你想知道的问题", hot)
+
+        engine.state.joy = 0.3
+        calm = _build_llm_prompt(engine, "今天还行", "Furina", "测试角色", [])
+        self.assertNotIn("主动问一个你想知道的问题", calm)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

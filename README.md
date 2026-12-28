@@ -2,6 +2,12 @@
 
 多通道情绪交互引擎。10 个独立情绪通道，无硬上限，弹性衰减，论文验证——为 AI 伴侣/NPC/角色扮演提供可观测的情绪动力学。
 
+## 游戏接口 v1
+
+Godot 4 可以直接用内置 HTTPRequest 调用本机服务，无需安装插件。运行 `python game_server.py` 或双击 `Start-Emotion.cmd`，然后在 Godot 中导入 [调用示例](examples/godot_http/project.godot)。服务只监听本机，NPC 的状态由游戏存档管理。
+
+Python 项目也可以直接 `from game_api import step`。参见[游戏接入指南](docs/GAME_API.md)，包含事件表、存读档约定、独立打包方式和限制。
+
 ## 为什么不用 PAD
 
 PAD（Pleasure-Arousal-Dominance, 1974）把情绪压缩成三维坐标中的单点。真实情绪不是这样的——
@@ -92,6 +98,7 @@ API 端点（供外部接入）：
 | `GET /api/state` | 当前 10 通道 felt 值 + 氛围 + tolerance + dominant + 记忆 + 伤疤；含 `memory_scope` 与关系域计数 |
 | `GET /api/history?n=120` | 最近 N 个数据点（情绪与 tolerance 折线用；含 zone / 四域容量） |
 | `POST /api/event` `{"text":"..."}` | 发送事件，引擎 tick |
+| `POST /api/vision` `{"image":"data:image/png;base64,...","prompt":"..."}` | 本机识图，供 QQ bridge 把图片 / 表情包转成文本描述；只允许 127.0.0.1 |
 | `POST /api/switch` `{"character":"kokomi"}` | 热切换角色 |
 | `GET /api/contagion/state` | 当前多角色实验台状态 |
 | `POST /api/contagion/reset` `{"config":{...}}` | 按配置重建隔离引擎 |
@@ -101,6 +108,10 @@ API 端点（供外部接入）：
 | `POST /api/scene/reset` `{"config":{...},"reset_relationships":false}` | 重建场景；可选清空当前世界的关系 |
 | `POST /api/scene/turn` `{"speaker_id":"user","text":"..."}` | 跑一个场景回合；角色发言时按关系传播偏置 |
 | `POST /api/scene/proactive` `{"action":"check"}` / `{"action":"send","actor_id":"B"}` | 检查 / 发送主动联系；发送会走一次普通场景回合 |
+| `GET /api/proactive/state` | 私聊主动联系状态；只允许 127.0.0.1 |
+| `POST /api/proactive` `{"action":"check"}` / `{"action":"send"}` | 私聊主动联系检查 / 取一句台词；发送只更新调度计数，不 tick、不写记忆 / 关系；只允许 127.0.0.1 |
+| `GET /api/memory` | 关系域记忆审计：摘要、事实（含 `usable`）、卡片、开放循环；只允许 127.0.0.1 |
+| `POST /api/memory/forget` `{"kind":"fact"\|"card"\|"loop","id":3}` | 软删除一条记忆并刷新关系摘要；只允许 127.0.0.1 |
 
 ## 基本用法
 
@@ -142,7 +153,7 @@ trace = result["trace"]
 
 - `core.py` 不导入 `engine` / `atmosphere` / `tolerance` / `memory`，可以单独测试底层曲线。
 - `tick(trace=False)` 与原行为完全一致；`trace=True` 只增加观察快照。
-- 28 个核心测试锁住衰减、门控、慢通道、评估与 trace 行为；场景 LLM 表达后全量 523 tests。
+- 28 个核心测试锁住衰减、门控、慢通道、评估与 trace 行为；场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图 + 记忆卫生 / 纠错 + 情景卡后全量 601 tests。
 - 契约、分层规则与顺序问题（L3 已修）：[`docs/CORE.md`](docs/CORE.md)。
 - P0 可维护性：`tick()` 拆成有序 `_step_*`、表达层 / LLM 客户端分层、ruff + coverage + CI、快照 / 记忆 schema 版本与迁移点；见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 - L0–L8 + L3.5 开发安排与验收：[`docs/INCREMENTAL_PLAN.md`](docs/INCREMENTAL_PLAN.md)。
@@ -158,9 +169,10 @@ trace = result["trace"]
   L3.5 完成后 191 tests，L5 校准核心完成后 229 tests，L5.1 表达/仪表盘后 241 tests，
   L4 记忆接入后 285 tests，L6 JEV / Noul / MCP 后 338 tests，
   L7 情绪感染与网页实验台后 455 tests，L8 朋友圈场景后 483 tests，
-  L8.5 主动联系后 513 tests，可选场景 LLM 表达后 **523 tests, OK**。
+  L8.5 主动联系后 513 tests，可选场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图后 558 tests，QQ 私聊主动联系后 570 tests，记忆卫生 + 审计 / 纠错接口后 587 tests，情景卡 v0.3 后 **601 tests, OK**。
 - L1.1 修复：交互改为基线相对激活 + 快通道目标共激活；空闲 300 tick 六通道回到基线，纯负面事件不再凭空加 joy。旧行为由 `legacy_interactions=True` 和 legacy golden 保留。
-- 剩余已知问题：`dominant` 沿用“最高原始值 > 0.3”，joy 基线 0.35 造成基线偏差。
+- 实际表达要求原始值超过 0.30 且高出人格基线 0.05 以上。L1/L2 参考线保留原标签。
+  运行 `python scripts/check_expression.py` 查看 46 个事件的前后对比。详见[参数校准与训练建议](docs/CALIBRATION.md)。
 - 生成 / 校验：`python scripts/generate_l1_golden.py [--check] [--legacy]`。
 - 详细记录：[`docs/L1_FAST_CHANNELS.md`](docs/L1_FAST_CHANNELS.md)。
 - 测试：`python -m unittest test_l1_fast_channels.py test_interaction_activation.py -v`。
@@ -241,11 +253,11 @@ print(result["trace"]["meta_emotions"])
   `tolerance_load_bias` 作为有界附加负荷（≤0.2）进入 tolerance；默认关闭。
 - 同一 anger 的两种二阶态度：
   `uv run python characters/meta_emotion_demo.py` → shame/suppress vs pride/express。
-- 25 个 L3.5 测试；可选场景 LLM 表达后全量 **523 tests, OK**。
+- 25 个 L3.5 测试；可选场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图 + 记忆卫生 / 纠错 + 情景卡后全量 **601 tests, OK**。
 - 设计根因、文献地图、公式与验收：[`docs/META_EMOTION.md`](docs/META_EMOTION.md)。
 - L1 六通道 golden 测试不引入元情绪。
 
-## 关系域长期记忆 v0.2（L4）
+## 关系域长期记忆 v0.3（L4）
 
 `memory.py` 提供按 `(character_id, user_id)` 隔离的长期记忆，不存全量聊天，只存压缩后的卡片、事实、关系摘要和开放循环。
 
@@ -253,7 +265,7 @@ print(result["trace"]["meta_emotions"])
 from memory import RelationshipMemoryStore, MemoryService
 
 store = RelationshipMemoryStore("memory.db")
-memory = MemoryService(store)
+memory = MemoryService(store, capture_episodes=True)
 
 context = memory.build_context("furina", "alice", "今天又被老板骂了。")
 # → 有预算的记忆区块，可直接注入 prompt
@@ -268,10 +280,13 @@ memory.remember_turn(
 - L4：`appraisal_prior()` 把卡片六维评估压成 ±0.2 先验；
   `engine.tick(appraisal_bias=...)` 只叠加到 `Appraisal`，无 `Appraisal` 时不拉状态。
 - 关系摘要每次成功写入后自动刷新；`MemoryWriteGate` 做去重、冲突、置信度与轮次预算。
+- v0.3 情景卡：仪表盘对情绪 / 关系 / 人生节点 / 强 appraisal 的对话写一张 `episode` 卡，摘要为单轮用户话语的 ≤120 字压缩摘录，带 appraisal / emotion 快照；寒暄、普通日常、重复内容、已有承诺卡的轮次不重复写，默认每日上限 12 张。库默认关闭，仪表盘显式 `capture_episodes=True`。
+- 记忆卫生：假设 / 转述 / 引号内的话 / 否定句 / 代词指代对象 / “别担心我”这类安抚语不会写成事实；历史脏事实在读侧由 `_fact_is_usable()` 过滤，不进入召回和关系摘要。
+- 纠错：`MemoryService.audit()` 审计摘要、事实、卡片与开放循环；`forget()` 对单条事实 / 卡片 / 循环做软删除并刷新摘要。仪表盘 `/memory` 提供本机可视化审计与删除。
 - 旧 `emotion.db` 记忆可用 `scripts/migrate_legacy_memory.py` 幂等迁移。
 - SQLite FTS5 + CJK bigram；无 embedding，无外部依赖。
-- 完整设计、信息流图与 GitHub 调研：[`docs/MEMORY_SYSTEM.md`](docs/MEMORY_SYSTEM.md)。
-- 测试：`python -m unittest test_memory_system.py test_l4_memory_integration.py -v`。
+- 完整设计、信息流图、记忆卫生与 GitHub 调研：[`docs/MEMORY_SYSTEM.md`](docs/MEMORY_SYSTEM.md)。
+- 测试：`python -m unittest test_memory_system.py test_l4_memory_integration.py test_memory_hygiene.py test_memory_api.py test_memory_episode.py -v`。
 
 ## 忍耐空间 v0.7 + L5 耐受校准
 
@@ -457,11 +472,13 @@ turn = scene.record_turn("A", {"A": appraisal_a, "B": appraisal_b})
   可选 2–4 个角色、编辑世界 ID 与感染参数、连续对话并查看关系表。
 - **可选 LLM 表达（默认关闭）**：`llm.enabled=true` 时每个角色仍由本地
   `respond()` 先 tick，再由 `respond_llm()` 用 DeepSeek / Kimi 替换台词；
-  `appraisal` / 感染偏置 / 边界原样传入，失败回退本地模板。密钥只存服务端
-  内存，状态 / 响应 / 日志只暴露 `has_api_key` / `has_fallback_key`。
+  `appraisal` / 感染偏置 / 边界原样传入，失败回退本地模板。密钥由
+  `llm_config_store.py` 保存在本地（Windows DPAPI 加密），重启自动恢复；
+  `/api/llm/config` 可读写公开配置，状态 / 响应 / 日志只暴露
+  `has_api_key` / `has_fallback_key`。
   默认关闭时不改变调用链、返回键集合或六套 golden。
 - 测试：`python -m unittest test_l8_scene.py test_scene_dashboard.py test_scene_llm.py -v`
-  （15 + 13 + 10，共 38）。
+  （15 + 13 + 14，共 42）；本地 API 存储另见 `test_llm_config_store.py`（8）。
 - 详细设计、API 与已知限制：[`docs/L8_SOCIAL_SCENE.md`](docs/L8_SOCIAL_SCENE.md)。
 
 ## L8.5 主动联系（v0）
@@ -491,8 +508,15 @@ if candidate is not None:
 - 网页 `/scene` 新增检查 / 发送按钮、候选表与主动联系参数；调度器本身不调用
   LLM，发送复用普通场景回合；若场景开启 `llm.enabled`，台词会走 LLM，
   失败回退模板。发送不额外 tick。
+- 私聊侧另有独立调度器（`POST /api/proactive`）：使用当前单角色引擎的状态与
+  用户 id，不进入场景、不额外 tick；`check` 纯读，`send` 只生成一句短台词并
+  `mark_contact`，QQ 消息由 bridge 用 `send_private` 发出。用户发消息会清空
+  未回复计数。调度状态同样不持久化。
+- QQ bridge 由 `QQ_PROACTIVE=1` 开启定时轮询，`QQ_PROACTIVE_TARGET` 必填；
+  轮询任务进入 bridge 的单线程队列，避免与消息处理并发。
 - 测试：`python -m unittest test_l85_proactive.py test_proactive_dashboard.py -v`
-  （17 + 13，共 30）；可选场景 LLM 表达后全量 **523 tests, OK**。
+  （17 + 13，共 30）；私聊调度另见 `test_private_proactive_dashboard.py`（7）
+  与 `test_qq_bridge.py` 主动联系 5 项；记忆卫生 13 项 + 审计 / 纠错接口 4 项 + 情景卡 14 项；全量 **601 tests, OK**。
 - 详细设计、API 与限制：[`docs/L8_5_PROACTIVE_CONTACT.md`](docs/L8_5_PROACTIVE_CONTACT.md)。
 
 ## 10 通道

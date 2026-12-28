@@ -238,6 +238,41 @@ sent, proactive_send{actor_id, name, text, candidate, receipt, snapshot}
 `FriendScene.snapshot()` 与 `GET /api/scene/state` 都包含 `proactive`，
 但只有发送动作会改变 `pending` / 当日计数。
 
+### 私聊：`GET /api/proactive/state` / `POST /api/proactive`
+
+私聊不使用 `FriendScene`：dashboard 以当前单角色引擎、角色 id 和
+`_current_user_id()` 惰性建立一个独立 `ProactiveScheduler`。引擎或角色切换时
+自动重建。两个端点都只允许本机访问。
+
+```json
+{"action": "check", "config": {"threshold": 0.30, "min_silence_seconds": 600}}
+```
+
+```json
+{"action": "send", "text": "可选：覆盖自动台词"}
+```
+
+- `check` 只读：返回 `chosen`、`candidates[]` 与 `proactive` 快照，不 tick、
+  不改引擎状态，也不改调度计数；
+- `send` 先确认候选可联系，再按当前情绪生成一句短台词（或使用传入的
+  `text`），调用 `mark_contact` 后返回 `sent` / `text` / `receipt`；
+- 私聊 `send` **不发 QQ 消息**。bridge 拿到返回文本后用 `send_private`
+  发到 `QQ_PROACTIVE_TARGET`，因此引擎不需要知道 OneBot；
+- `/api/event` 每收到一条用户消息就调用 `observe_turn("user")`，刷新静默
+  并清空 `pending`；
+- 配置随 bridge 轮询一起下发，效果与场景侧一致；`last_activity_at`
+  在用户 / 主动消息时更新。
+
+响应字段：
+
+```text
+action, now, actor_id, chosen, candidates[], proactive,
+sent, text, candidate, receipt, snapshot, reason
+```
+
+`send` 没有可发送候选时返回 HTTP 200 + `sent: false`；指定了未知
+`actor_id` 或不可联系时返回 HTTP 400。
+
 ---
 
 ## 8. 网页
@@ -267,12 +302,18 @@ python -m unittest test_l85_proactive.py test_proactive_dashboard.py -v
   自动选择最高 urgency、发送生成回合与回执、指定角色、被门控 400、
   非法 action / actor、用户回合清零、冷却、检查无副作用、重建清计数、
   页面控件冒烟。
+- `test_private_proactive_dashboard.py`（7）：私聊最小静默、发送台词与回执、
+  用户活动清空 pending、检查不 tick、引擎替换重建、非法 action、配置归一化。
+- `test_qq_bridge.py` 主动联系（5）：关闭 / 缺 target 不请求引擎、发送转发到
+  `send_private`、等待不发送、`__proactive` 任务优先路由。
 
 验收目标：
 
 ```text
-30 个 L8.5 tests（17 核心 + 13 仪表盘）, OK
-全量 523 tests, OK
+42 个 L8.5 相关 tests（17 核心 + 13 场景仪表盘 + 7 私聊调度 + 5 bridge）, OK
+全量 601 tests, OK（含 14 个可选场景 LLM tests、8 个本地配置存储 tests、
+13 个记忆卫生 tests、4 个记忆审计接口 tests、14 个情景卡 tests、
+12 个 QQ bridge 表情包 / 拆条 tests）
 ruff check . -> All checks passed
 coverage -> 含 proactive 后仍需 ≥ 80%（branch）
 L1 / L2 / L5 六套 golden 无 diff
@@ -286,8 +327,11 @@ L8.5 不新增 golden：它不修改任何 `tick()` 公式，只读取状态并�
 
 - **调度状态不持久化**：服务重启后冷却、每日计数、未回复计数归零；
   需要跨重启时应新增独立表，而不是塞进关系表。
-- **没有后台定时器**：v0 由网页按钮触发检查 / 发送；真正“到点自动发”
-  需要一个外部调度器调用同一 API，并把发送结果写入消息队列。
+- **场景侧没有后台定时器**：`/scene` 仍由网页按钮触发检查 / 发送。
+  私聊侧已由 QQ bridge 的 `QQ_PROACTIVE*` 定时轮询补上；其他前端若要
+  “到点自动发”，需要同样调用 `/api/proactive`。
+- **私聊计数可能提前消耗**：引擎先 `mark_contact`，bridge 再调用
+  OneBot；如果 QQ 发送失败，当日计数 / 冷却仍已更新。
 - **默认台词是模板**：调度器不调用 LLM；只有场景开启 `llm.enabled` 时，
   主动发送才复用 LLM 表达。LLM 失败仍回退到同一套模板。
 - **对用户使用固定的 target_id="user"**：面向角色的调度已支持评估，

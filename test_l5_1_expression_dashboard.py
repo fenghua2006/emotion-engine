@@ -16,6 +16,8 @@ from engine import (
     _CHARACTER_POOLS,
     _ZONE_POOLS,
     _action_tendency,
+    _build_llm_prompt,
+    _dominant_channel,
     _expression_params,
     _select_local_utterance,
     respond,
@@ -122,6 +124,44 @@ class ExpressionTests(unittest.TestCase):
         for value in hypo.values():
             self.assertGreaterEqual(value, -1.0)
             self.assertLessEqual(value, 1.0)
+
+
+class DominantChannelTests(unittest.TestCase):
+    def test_idle_personalities_do_not_trigger_joy_or_initiative(self):
+        for extraversion in (0.0, 0.5, 1.0):
+            with self.subTest(extraversion=extraversion):
+                engine = make_engine()
+                engine.personality = Personality(extraversion=extraversion)
+                engine.state = EmotionalState(**{
+                    ch.value: v for ch, v in engine.personality.baseline().items()
+                })
+                engine.state.trust = 0.95
+                self.assertEqual(respond(engine, "idle")["_dominant"], "neutral")
+                prompt = _build_llm_prompt(engine, "嗯", "测试", "", [])
+                self.assertIn("心情平静", prompt)
+                self.assertNotIn("<initiative>", prompt)
+
+    def test_gate_precedes_ranking_and_keeps_legacy_single_argument(self):
+        p = Personality(extraversion=1.0)
+        state = EmotionalState(joy=0.55, sadness=0.36)
+        self.assertEqual(_dominant_channel(state), "joy_dominant")
+        self.assertEqual(_dominant_channel(state, p), "sadness_dominant")
+        state.joy = 0.56
+        self.assertEqual(_dominant_channel(state, p), "joy_dominant")
+        state.joy, state.sadness = 0.50, 0.30
+        self.assertEqual(_dominant_channel(state, p), "neutral")
+
+    def test_expressions_follow_representative_events(self):
+        from l1_events import event_by_key
+        for key, label in (
+            ("synthetic.routine_notice", "neutral"),
+            ("synthetic.complete_success", "joy_dominant"),
+            ("kokomi.public_speech", "sadness_dominant"),
+        ):
+            with self.subTest(key=key):
+                engine = make_engine()
+                engine.tick(event_by_key(key).appraisal, now=engine.state._last_update + 600)
+                self.assertEqual(_dominant_channel(engine.state, engine.personality), label)
 
 
 class LocalTemplateTests(unittest.TestCase):

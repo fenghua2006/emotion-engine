@@ -275,6 +275,16 @@ class FriendSceneTest(unittest.TestCase):
         )
         scene.close()
 
+    def test_snapshot_dominant_ignores_personality_and_relationship_floor(self):
+        scene = FriendScene(make_actors())
+        self.addCleanup(scene.close)
+        state = scene.actors["A"].engine.state
+        state.joy = 0.38
+        state.trust = 0.95
+        self.assertEqual(scene.snapshot()["actors"]["A"]["dominant"], "neutral")
+        state.fear = 0.35
+        self.assertEqual(scene.snapshot()["actors"]["A"]["dominant"], "fear")
+
     def test_snapshot_contains_relationships_and_edges(self):
         scene = FriendScene(make_actors())
         scene.set_relationship("A", "B", trust=0.7)
