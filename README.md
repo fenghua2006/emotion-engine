@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/fenghua2006/emotion-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/fenghua2006/emotion-engine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/emotion-dynamics.svg)](https://pypi.org/project/emotion-dynamics/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 
 多通道情绪交互引擎。10 个独立情绪通道，无硬上限，弹性衰减，论文验证——为 AI 伴侣/NPC/角色扮演提供可观测的情绪动力学。
@@ -61,6 +62,7 @@ Emotion Engine 给每种情绪一个独立通道。joy=0.6 + sadness=0.5 同时�
 ## 快速开始
 
 ```bash
+pip install emotion-dynamics      # 或者：
 git clone https://github.com/fenghua2006/emotion-engine
 cd emotion-engine
 uv run python engine.py

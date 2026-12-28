@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/fenghua2006/emotion-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/fenghua2006/emotion-engine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/emotion-dynamics.svg)](https://pypi.org/project/emotion-dynamics/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 
 A dependency-free Python engine for **multi-channel emotion dynamics** in AI companions, NPCs and role-play.
@@ -36,6 +37,8 @@ Emotion Engine gives every emotion its own channel. `joy=0.6` and `sadness=0.5` 
 ## Quick start
 
 ```bash
+pip install emotion-dynamics      # PyPI package name
+# or run from a clone:
 git clone https://github.com/fenghua2006/emotion-engine
 cd emotion-engine
 uv run python engine.py
