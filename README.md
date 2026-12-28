@@ -1,6 +1,14 @@
 # Emotion Engine
 
+中文 | [English](README.en.md)
+
+[![CI](https://github.com/fenghua2006/emotion-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/fenghua2006/emotion-engine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+
 多通道情绪交互引擎。10 个独立情绪通道，无硬上限，弹性衰减，论文验证——为 AI 伴侣/NPC/角色扮演提供可观测的情绪动力学。
+
+[English README](README.en.md) · [贡献指南](CONTRIBUTING.md) · [最小示例](examples/quickstart.py)
 
 ## 游戏接口 v1
 
@@ -153,7 +161,7 @@ trace = result["trace"]
 
 - `core.py` 不导入 `engine` / `atmosphere` / `tolerance` / `memory`，可以单独测试底层曲线。
 - `tick(trace=False)` 与原行为完全一致；`trace=True` 只增加观察快照。
-- 28 个核心测试锁住衰减、门控、慢通道、评估与 trace 行为；场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图 + 记忆卫生 / 纠错 + 情景卡后全量 601 tests。
+- 28 个核心测试锁住衰减、门控、慢通道、评估与 trace 行为；场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图 + 记忆卫生 / 纠错 + 情景卡后全量 632 tests。
 - 契约、分层规则与顺序问题（L3 已修）：[`docs/CORE.md`](docs/CORE.md)。
 - P0 可维护性：`tick()` 拆成有序 `_step_*`、表达层 / LLM 客户端分层、ruff + coverage + CI、快照 / 记忆 schema 版本与迁移点；见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 - L0–L8 + L3.5 开发安排与验收：[`docs/INCREMENTAL_PLAN.md`](docs/INCREMENTAL_PLAN.md)。
@@ -169,7 +177,7 @@ trace = result["trace"]
   L3.5 完成后 191 tests，L5 校准核心完成后 229 tests，L5.1 表达/仪表盘后 241 tests，
   L4 记忆接入后 285 tests，L6 JEV / Noul / MCP 后 338 tests，
   L7 情绪感染与网页实验台后 455 tests，L8 朋友圈场景后 483 tests，
-  L8.5 主动联系后 513 tests，可选场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图后 558 tests，QQ 私聊主动联系后 570 tests，记忆卫生 + 审计 / 纠错接口后 587 tests，情景卡 v0.3 后 **601 tests, OK**。
+  L8.5 主动联系后 513 tests，可选场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图后 558 tests，QQ 私聊主动联系后 570 tests，记忆卫生 + 审计 / 纠错接口后 587 tests，情景卡 v0.3 后 **632 tests, OK**。
 - L1.1 修复：交互改为基线相对激活 + 快通道目标共激活；空闲 300 tick 六通道回到基线，纯负面事件不再凭空加 joy。旧行为由 `legacy_interactions=True` 和 legacy golden 保留。
 - 实际表达要求原始值超过 0.30 且高出人格基线 0.05 以上。L1/L2 参考线保留原标签。
   运行 `python scripts/check_expression.py` 查看 46 个事件的前后对比。详见[参数校准与训练建议](docs/CALIBRATION.md)。
@@ -253,7 +261,7 @@ print(result["trace"]["meta_emotions"])
   `tolerance_load_bias` 作为有界附加负荷（≤0.2）进入 tolerance；默认关闭。
 - 同一 anger 的两种二阶态度：
   `uv run python characters/meta_emotion_demo.py` → shame/suppress vs pride/express。
-- 25 个 L3.5 测试；可选场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图 + 记忆卫生 / 纠错 + 情景卡后全量 **601 tests, OK**。
+- 25 个 L3.5 测试；可选场景 LLM 表达 + 本地 API 存储 + QQ bridge 表情包 / 拆条 / 识图 + 记忆卫生 / 纠错 + 情景卡后全量 **632 tests, OK**。
 - 设计根因、文献地图、公式与验收：[`docs/META_EMOTION.md`](docs/META_EMOTION.md)。
 - L1 六通道 golden 测试不引入元情绪。
 
@@ -516,7 +524,7 @@ if candidate is not None:
   轮询任务进入 bridge 的单线程队列，避免与消息处理并发。
 - 测试：`python -m unittest test_l85_proactive.py test_proactive_dashboard.py -v`
   （17 + 13，共 30）；私聊调度另见 `test_private_proactive_dashboard.py`（7）
-  与 `test_qq_bridge.py` 主动联系 5 项；记忆卫生 13 项 + 审计 / 纠错接口 4 项 + 情景卡 14 项；全量 **601 tests, OK**。
+  与 `test_qq_bridge.py` 主动联系 5 项；记忆卫生 13 项 + 审计 / 纠错接口 4 项 + 情景卡 14 项；全量 **632 tests, OK**。
 - 详细设计、API 与限制：[`docs/L8_5_PROACTIVE_CONTACT.md`](docs/L8_5_PROACTIVE_CONTACT.md)。
 
 ## 10 通道

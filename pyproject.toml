@@ -1,17 +1,75 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "emotion-engine"
-version = "0.8.5.dev0"
-description = "Multi-channel emotion dynamics engine for AI characters and NPCs."
-readme = "README.md"
+version = "0.8.6"
+description = "Dependency-free multi-channel emotion dynamics engine for AI characters, NPCs and agents."
+readme = { file = "README.en.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
-license = { file = "LICENSE" }
-authors = [{ name = "枫骅 & SCC" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "枫骅 (fenghua2006)" }]
+keywords = [
+    "emotion-engine", "affective-computing", "ai-characters", "npc",
+    "agents", "mcp", "emotion-model", "game-ai",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = []
 
 [project.optional-dependencies]
 dev = [
     "coverage>=7.6",
     "ruff>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/fenghua2006/emotion-engine"
+Repository = "https://github.com/fenghua2006/emotion-engine"
+Issues = "https://github.com/fenghua2006/emotion-engine/issues"
+Releases = "https://github.com/fenghua2006/emotion-engine/releases"
+Documentation = "https://github.com/fenghua2006/emotion-engine/tree/main/docs"
+
+[tool.setuptools]
+# Flat module layout: the library ships top-level modules and no packages.
+# See CLAUDE.md / README for why the repo does not use a package namespace yet.
+py-modules = [
+    "atmosphere",
+    "contagion",
+    "core",
+    "engine",
+    "expression",
+    "fastline",
+    "game_api",
+    "game_server",
+    "jev",
+    "l1_events",
+    "l2_events",
+    "l5_events",
+    "l5line",
+    "llm_client",
+    "llm_config_store",
+    "mcp_server",
+    "memory",
+    "meta_emotion",
+    "noul",
+    "proactive",
+    "slowline",
+    "social",
+    "text_cues",
+    "tolerance",
 ]
 
 [tool.ruff]

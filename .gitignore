@@ -23,3 +23,8 @@ llm_config.json
 /dist/EmotionGame-v1-win64.zip
 /dist/emotion_game-v1.zip
 /examples/godot_http/.godot/
+
+# Package builds
+/build/
+/dist/emotion_engine-*
+*.egg-info/

@@ -60,7 +60,7 @@ python -m unittest test_qq_bridge.py -v
 # Dashboard relation-memory isolation
 python -m unittest test_dashboard_memory.py -v
 
-# Full suite (601 tests)
+# Full suite (632 tests)
 python -m unittest discover
 
 # L6 JEV / MCP
